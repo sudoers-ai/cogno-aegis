@@ -186,9 +186,11 @@ class Sent:
 
 
 @pytest.mark.parametrize("sent", [b"", b"tenant_id=acorn", b"[]", b'[{"tenant_id": "acorn"}]', b'"tenant_id"', b"null",
-                                  b'{"tenant_id": "acorn"', b"\xff\xfe", b"[" * 100_000, RuntimeError("consumed")],
+                                  b'{"tenant_id": "acorn"', b"\xff\xfe", b"[" * 100_000, RuntimeError("consumed"),
+                                  b'{"tenant_id": 7}', b'{"tenant_id": null}', b'{"tenant_id": ["acorn"]}',
+                                  b'{"tenant_id": "acorn", "x": {"tenant_id": 7}}'],
                          ids=["empty", "a form", "a list", "a list of objects", "text", "null", "cut short", "bytes",
-                              "too deep", "unreadable"])
+                              "too deep", "unreadable", "a number", "nothing", "a list of ids", "a number inside"])
 async def test_a_body_that_says_nothing_is_not_an_empty_answer(sent):
     assert await body_tenants(Sent(sent)) is None
 

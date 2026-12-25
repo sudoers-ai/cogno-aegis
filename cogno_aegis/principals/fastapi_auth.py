@@ -48,8 +48,10 @@ def _answer(refused: AccessRefused) -> Exception:
 def route_call(request: Any, *, tenant_param: str = "tenant_id") -> RouteCall:
     """What a guard asks about ``request``: its method, the template of the route that answers it
     and the companies under ``tenant_param`` in the path and in the query, each time it is repeated.
-    No route is the empty template, which is in no list. A company the route calls by another name is
-    not seen here. For the body, :func:`body_tenants`."""
+    No route is the empty template, which is in no list. For the body, :func:`body_tenants`.
+
+    A company that a route reads under another name, or in a header, is not seen here: its endpoint
+    compares it with the principal's."""
     in_path = request.path_params.get(tenant_param)
     return RouteCall(method=request.method,
                      template=getattr(request.scope.get("route"), "path", "") or "",
