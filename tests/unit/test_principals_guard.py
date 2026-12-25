@@ -263,6 +263,24 @@ def test_listing_a_read_as_open_does_not_say_whose_it_is():
     assert scope_of(OWNER, call("GET", "/v1/new"), using) == scope_of(CLERK, call("GET", "/v1/new"), using) == "global"
 
 
+def test_one_fragment_is_enough_to_say_a_route_is_about_the_company_in_its_path():
+    """And that question comes before «is it about the caller?», which would not look at the path."""
+    lines = "/v1/guild/{tenant_id}/lines/members"
+    routes = RouteTable(tenant_fragments=("/company/{tenant_id}", "/guild/{tenant_id}/lines/"),
+                        self_fragments=("/members/", "/me/"), self_suffixes=("/members", "/me"))
+    company, member = "/v1/company/{tenant_id}/members", "/v1/company/{tenant_id}/members/{member_id}"
+    using = guard(routes=routes)
+    for template in (company, member, lines):
+        assert routes.about_a_tenant(template)
+        assert scope_of(OWNER, call("GET", template, "acorn"), using) is None
+        for path in ("birch", None, ""):
+            assert scope_of(OWNER, call("GET", template, path), using) == "tenant"
+    for template in (MEMBERS, MEMBER, "/v1/me", "/v1/me/photo"):
+        assert routes.about_the_caller(template) and not routes.about_a_tenant(template)
+        assert scope_of(OWNER, call("GET", template), using) is None
+    assert not RouteTable().about_a_tenant(company) and not RouteTable().about_the_caller(company)
+
+
 def test_an_empty_table_opens_nothing():
     using = guard(routes=RouteTable())
     for template in (PEOPLE, MEMBERS, CATALOGUE, CHECKOUT, MODELS):
@@ -382,6 +400,14 @@ def test_a_principal_without_its_grant_or_from_another_guard():
         assert scope_of(stranger, call("GET", PEOPLE, "acorn"), using) == "credential"
         assert using.is_login(stranger)
     assert using.is_login(object())
+
+
+def test_a_credential_of_any_door_is_no_login():
+    using = guard(doors=[door(), door(registry=SimpleNamespace(prefix="twice_", verify=lambda token: None),
+                                      credential="twice")])
+    assert not using.is_login(Principal("x", False, credential="once"))
+    assert not using.is_login(Principal("x", False, credential="twice"))
+    assert using.is_login(OWNER)
 
 
 def test_two_doors_that_could_be_taken_for_each_other():
