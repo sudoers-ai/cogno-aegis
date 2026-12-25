@@ -50,7 +50,8 @@ signatures, plaintext, or the user input they screen.
   - `.guard` — `event=access_denied` (a 401; `reason`: `missing_credential`, `invalid_credential`,
     `call_invalid`, `expired`, `bad_signature` or `malformed`; `error`: a class, or `none`);
     `event=access_forbidden` (a 403; `scope`: `tenant`, `global`, `role`, `call`, `credential`, or
-    `route` when the full path of the route cannot be told; `method`: a known one, or `other`;
+    `route` when the full path of the route cannot be told; a 413 is `body_size` and a 408
+    `body_time`; `method`: a known one, or `other`;
     `route`: the full template); `event=call_check_failed` (with
     `error`: the door of a per-call credential could not answer, and the call was refused).
   - `.tokens` — `event=short_secret_allowed` (each time a guard or a verifier is built with the option

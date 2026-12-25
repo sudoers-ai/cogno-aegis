@@ -7,7 +7,8 @@ cogno_aegis.principals.fastapi_auth — the guard as FastAPI dependencies.
 
 They compose (``require_tenant_admin(require_active_login(auth, …), …)``) and FastAPI resolves each
 once per request. A dependency of a router runs before the endpoint. It reads the body of a route of
-``body_scoped`` and of no other, after the credential, and the endpoint can read it again.
+``body_scoped`` and of no other, up to a size and a time, when the credential, the role and the rest of
+the call have already passed, and the endpoint can read it again.
 
 The guard is asked about the FULL path of the route, so the templates of a :class:`RouteTable` are
 written with the prefix of the router and the path of the mount. A request whose full path cannot be
@@ -19,13 +20,15 @@ Needs the ``fastapi`` extra. The import is inside each function, so this module 
 # No `from __future__ import annotations` here: FastAPI reads the annotations of the dependencies
 # below, and the names in them are imported inside the functions.
 
-import json
+import math
 from dataclasses import replace
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Optional
 
 from cogno_aegis.principals.errors import AccessRefused, MissingPackageError, NoCredentialError
 from cogno_aegis.principals.guard import AccessGuard, RouteCall
 from cogno_aegis.principals.login import ActiveLoginCheck
+from cogno_aegis.principals.request_body import (BODY_DEADLINE_S, MAX_BODY_SIZE, BodyNotRead,
+                                                 body_tenants)
 from cogno_aegis.principals.request_path import full_template
 from cogno_aegis.principals.tokens import LoginClaims, Principal
 
@@ -68,37 +71,27 @@ def _known_call(request: Any, guard: AccessGuard, principal: Principal, tenant_p
     """:func:`route_call`, or the refusal of a route nobody can tell: no list could be asked about it."""
     call = route_call(request, tenant_param=tenant_param)
     if not call.template:
-        raise guard.unknown_route(principal, call)
+        raise guard.unreadable("route", principal, call)
     return call
 
 
-async def body_tenants(request: Any, *, tenant_param: str = "tenant_id") -> Optional[Tuple[str, ...]]:
-    """The companies the JSON body of ``request`` names under ``tenant_param``: at every depth, and
-    each one of a name that is repeated, because a parser keeps only the last. ``None`` when the body
-    is not a JSON object that names one at its top, or one of them is not text."""
-    found: List[Any] = []
-
-    def _object(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
-        found.extend(value for name, value in pairs if name == tenant_param)
-        return dict(pairs)
-
-    try:
-        document = json.loads(await request.body(), object_pairs_hook=_object)
-    except Exception:  # noqa: BLE001 — a form, a body cut short, a depth nobody can read
-        return None
-    if (not isinstance(document, dict) or tenant_param not in document
-            or any(not isinstance(tenant_id, str) for tenant_id in found)):
-        return None
-    return tuple(found)
-
-
-def make_access_dependency(guard: AccessGuard, *, tenant_param: str = "tenant_id") -> AccessDependency:
+def make_access_dependency(guard: AccessGuard, *, tenant_param: str = "tenant_id",
+                           max_body_size: int = MAX_BODY_SIZE,
+                           body_deadline_s: float = BODY_DEADLINE_S) -> AccessDependency:
     """A dependency that returns the :class:`Principal` of the request, or answers ``401`` or
     ``403``. The credential is the bearer token of the ``Authorization`` header. With ``None`` for a
     guard there is no dependency (:class:`NoCredentialError`), here and below: an application that
-    has nothing to check with does not get to serve the routes open."""
+    has nothing to check with does not get to serve the routes open.
+
+    On a route of ``body_scoped``, a body of more than ``max_body_size`` bytes is a ``413`` and one that is
+    not all here in ``body_deadline_s`` seconds a ``408``."""
     _needs_fastapi()
     _needs_a_guard(guard)
+    if isinstance(max_body_size, bool) or not isinstance(max_body_size, int) or max_body_size < 1:
+        raise ValueError("max_body_size must be a positive whole number")
+    if (isinstance(body_deadline_s, bool) or not isinstance(body_deadline_s, (int, float))
+            or not 0 < body_deadline_s < math.inf):         # NaN is within nothing
+        raise ValueError("body_deadline_s must be a positive number of seconds")
     from fastapi import Depends, Request
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
     bearer = HTTPBearer(auto_error=False)
@@ -115,8 +108,13 @@ def make_access_dependency(guard: AccessGuard, *, tenant_param: str = "tenant_id
                      principal: Principal = Depends(_authenticate)) -> Principal:
         try:
             call = _known_call(request, guard, principal, tenant_param)
-            if call.template in guard.routes.body_scoped:
-                call = replace(call, body_tenants=await body_tenants(request, tenant_param=tenant_param))
+            if guard.awaits_body(principal, call):
+                try:
+                    named = await body_tenants(request, tenant_param=tenant_param, max_bytes=max_body_size,
+                                               deadline_s=body_deadline_s)
+                except BodyNotRead as over:
+                    raise guard.unreadable(over.limit, principal, call) from None
+                call = replace(call, body_tenants=named)
             return guard.authorize(principal, call)
         except AccessRefused as refused:
             raise _answer(refused) from None

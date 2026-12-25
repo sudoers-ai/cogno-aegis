@@ -30,10 +30,11 @@ class NoCredentialError(AegisError, ValueError):
 class AccessRefused(AegisError):
     """This caller may not do this.
 
-    * ``status`` — ``401`` (who are you), ``403`` (not yours) or ``503`` (nobody could tell);
+    * ``status`` — ``401`` (who are you), ``403`` (not yours), ``408`` or ``413`` (a body the guard has
+      to read is too slow, or too long) or ``503`` (nobody could tell);
     * ``detail`` — the sentence an HTTP answer carries. It never quotes the request;
     * ``reason`` — a closed word, for a log or a counter;
-    * ``scope`` — for a ``403``, which question said no;
+    * ``scope`` — for a ``403``, a ``408`` or a ``413``, which question said no;
     * ``fields`` — for a token out of date, which claims differ (names, never values);
     * ``error`` — for a ``503`` or a check that broke, the class of the failure.
 

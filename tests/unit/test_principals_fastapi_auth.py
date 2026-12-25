@@ -18,7 +18,6 @@ from cogno_aegis.principals import (
     TokenRefused,
 )
 from cogno_aegis.principals.fastapi_auth import (
-    body_tenants,
     make_access_dependency,
     require_active_login,
     require_tenant_admin,
@@ -171,33 +170,6 @@ def test_the_body_names_the_callers_company_or_the_call_is_refused(read):
     assert ask('{"tenant_id": "acorn"}', "clerk") == 403 and ask('{"tenant_id": "acorn"}', "forged") == 401
     assert served == ["acorn", "acorn"]
     assert ask('{"tenant_id": "birch"}', KEY) == 200
-
-
-class Sent:
-    """A request with a body, or one whose body cannot be read."""
-
-    def __init__(self, sent):
-        self.sent = sent
-
-    async def body(self):
-        if isinstance(self.sent, Exception):
-            raise self.sent
-        return self.sent
-
-
-@pytest.mark.parametrize("sent", [b"", b"tenant_id=acorn", b"[]", b'[{"tenant_id": "acorn"}]', b'"tenant_id"', b"null",
-                                  b'{"tenant_id": "acorn"', b"\xff\xfe", b"[" * 100_000, RuntimeError("consumed"),
-                                  b'{"tenant_id": 7}', b'{"tenant_id": null}', b'{"tenant_id": ["acorn"]}',
-                                  b'{"tenant_id": "acorn", "x": {"tenant_id": 7}}'],
-                         ids=["empty", "a form", "a list", "a list of objects", "text", "null", "cut short", "bytes",
-                              "too deep", "unreadable", "a number", "nothing", "a list of ids", "a number inside"])
-async def test_a_body_that_says_nothing_is_not_an_empty_answer(sent):
-    assert await body_tenants(Sent(sent)) is None
-
-
-async def test_the_companies_of_a_body():
-    assert await body_tenants(Sent(b'{"firm": "acorn", "x": [{"firm": "birch"}], "firm": "cedar"}'),
-                              tenant_param="firm") == ("birch", "acorn", "cedar")
 
 
 def test_a_router_whose_reads_need_the_administrator(rig):

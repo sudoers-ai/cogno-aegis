@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, fields, replace
-from typing import Any, Callable, FrozenSet, Optional, Protocol, Sequence, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Optional, Protocol, Sequence, Tuple
 
 from cogno_aegis.hmac_auth import compare_secret
 from cogno_aegis.principals.errors import AccessRefused, NoCredentialError, TokenRefused
@@ -35,6 +35,12 @@ SAFE_METHODS: FrozenSet[str] = frozenset({"GET", "HEAD", "OPTIONS"})
 _KNOWN_METHODS = SAFE_METHODS | {"POST", "PUT", "PATCH", "DELETE"}
 #: A service key has at least this many bytes: whoever holds it manages every company.
 MIN_SERVICE_KEY_BYTES = 32
+#: What of a request could not be read, and how it is answered: no list could be asked about it.
+_UNREADABLE: Dict[str, Tuple[int, str]] = {
+    "route": (403, "forbidden: unknown route"),
+    "body_size": (413, "body too large"),
+    "body_time": (408, "body too slow"),
+}
 
 
 @dataclass(frozen=True)
@@ -236,6 +242,21 @@ class AccessGuard:
     # ── may it make this call ────────────────────────────────────────────────────────
     def authorize(self, principal: Principal, call: RouteCall) -> Principal:
         """``principal``, when it may make ``call``. Otherwise ``403``."""
+        return self._authorize(principal, call, body_read=True)
+
+    def awaits_body(self, principal: Principal, call: RouteCall) -> bool:
+        """Is the body of ``call`` still to be read before :meth:`authorize` is asked? Only on a route
+        of :attr:`RouteTable.body_scoped`, and not for whoever manages every company, whatever it
+        names (a door's credential aside: its ``covers`` may look). It raises the ``403`` of a call that
+        no body could save, so that none is read for it. It is never a permission."""
+        if call.template not in self._routes.body_scoped:
+            return False
+        if principal.credential in (CREDENTIAL_JWT, CREDENTIAL_MASTER_KEY):
+            self._authorize(principal, call, body_read=False)
+            return principal.is_global_admin is not True
+        return True
+
+    def _authorize(self, principal: Principal, call: RouteCall, *, body_read: bool) -> Principal:
         known = principal.credential in (CREDENTIAL_JWT, CREDENTIAL_MASTER_KEY)
         settled = False
         for door in self._doors:
@@ -253,7 +274,7 @@ class AccessGuard:
         # The first question, before any list and whoever minted the credential: no company but the
         # caller's own is named, and where the route is about one it is named.
         if not everywhere and not self._keeps_to_its_own(principal, call, about_a_tenant,
-                                                         about_the_caller):
+                                                         about_the_caller, body_read):
             raise self._forbidden("tenant", principal, call, "forbidden: outside tenant scope")
         if settled:
             return principal
@@ -273,12 +294,14 @@ class AccessGuard:
         return principal
 
     def _keeps_to_its_own(self, principal: Principal, call: RouteCall, about_a_tenant: bool,
-                          about_the_caller: bool) -> bool:
+                          about_the_caller: bool, body_read: bool) -> bool:
         """Is every company of ``call`` the principal's own? One that is not, or that nobody can
-        read, says no, and so does a route that is about a company when the call names none."""
+        read, says no, and so does a route that is about a company when the call names none. Of a body
+        that was not read yet, the question is whether it could name the principal's."""
         if not all(_is_own(principal, tenant_id) for tenant_id in call.tenants):
             return False
-        if call.template in self._routes.body_scoped and not call.body_tenants:
+        if call.template in self._routes.body_scoped and not (
+                call.body_tenants if body_read else _is_own(principal, principal.tenant_id)):
             return False
         if about_a_tenant:
             return call.path_tenant is not None
@@ -303,24 +326,25 @@ class AccessGuard:
             logger.warning("event=call_check_failed error=%s", type(exc).__name__)
             return False, False
 
-    def unknown_route(self, principal: Any, call: RouteCall) -> AccessRefused:
-        """The refusal, to raise, of a request nobody can tell the route of: no list can be asked, so
-        there is no answer for anybody, the platform included."""
-        return self._forbidden("route", principal, call, "forbidden: unknown route")
-
     # ── saying no ────────────────────────────────────────────────────────────────────
+    def unreadable(self, what: str, principal: Any, call: RouteCall) -> AccessRefused:
+        """The refusal, to raise, of a request that nobody could read: ``route`` (its full path cannot
+        be told, and nobody passes, the platform included), ``body_size`` or ``body_time``."""
+        status, detail = _UNREADABLE[what]
+        return self._forbidden(what, principal, call, detail, status)
+
     def _denied(self, reason: str, detail: str = "invalid credential", *,
                 error: str = "") -> AccessRefused:
         logger.warning("event=access_denied reason=%s error=%s", reason, error or "none")
         return tell(self._on_refused, AccessRefused(401, detail, reason=reason, error=error))
 
     def _forbidden(self, scope: str, principal: Any, call: Optional[RouteCall],
-                   detail: str) -> AccessRefused:
+                   detail: str, status: int = 403) -> AccessRefused:
         method = call.method if call is not None and call.method in _KNOWN_METHODS else "other"
         logger.warning("event=access_forbidden scope=%s method=%s route=%s", scope, method,
                        call.template if call is not None else "none")
         return tell(self._on_refused, AccessRefused(
-            403, detail, reason="forbidden", scope=scope, principal=principal, call=call))
+            status, detail, reason="forbidden", scope=scope, principal=principal, call=call))
 
 
 def _is_own(principal: Principal, tenant_id: Optional[str]) -> bool:
