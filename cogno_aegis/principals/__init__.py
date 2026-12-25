@@ -13,9 +13,11 @@ What the library fixes is the direction of every doubt, which is a refusal.
 * :mod:`~cogno_aegis.principals.fastapi_auth` — the guard as dependencies (``fastapi`` extra);
 * :mod:`~cogno_aegis.principals.internal_calls` — a credential that lives for one call;
 * :mod:`~cogno_aegis.principals.marking` — who may give or take a role or a persona;
-* :mod:`~cogno_aegis.principals.grants` — who may reach a persona that administers.
+* :mod:`~cogno_aegis.principals.grants` — who may reach a persona that administers;
+* :mod:`~cogno_aegis.principals.company_status` — may this company still be served.
 """
 
+from cogno_aegis.principals.company_status import company_disabled, disabled_from_settings
 from cogno_aegis.principals.errors import (
     AccessRefused,
     CallRefused,
@@ -114,6 +116,9 @@ __all__ = [
     "admin_reach",
     "admin_turn_grants",
     "is_admin_class",
+    # companies
+    "company_disabled",
+    "disabled_from_settings",
     # errors
     "AccessRefused",
     "CallRefused",
