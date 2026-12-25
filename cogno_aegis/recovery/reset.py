@@ -6,12 +6,15 @@ the owner of that address opens the link, and the mail that carries it says whic
 opens (``PasswordResets.mail``).
 
 * **What is stored.** The link carries 256 random bits. The store keeps only their SHA-256, with
-  the login's id, a mark of the password it has now (``password_mark``) and the time it ends. Who
-  reads the store cannot build a link from it.
+  the login's id, a mark of the password it has now (``password_mark``), a mark of the address the
+  link goes to and the time it ends. Who reads the store can neither build a link from it nor test
+  a guess of the address: that mark is keyed by the token.
 * **One use, and every pending link dies with a change.** A link is good only while the login has
-  the password it was asked under. ``confirm`` compares the mark and hands the password hash it
-  compared to ``change``, whose write says it again. So the second of two uses, of one link or of
-  two, finds another password and is refused, whatever the order.
+  the password AND the address it was asked under. ``confirm``, the one way to use a link, compares
+  both and hands what it compared to ``change``, whose write says it again. So the second of two
+  uses, of one link or of two, finds another password and is refused, whatever the order, and a
+  mailbox the login has left sets no password. ``address_changed`` ends the links of an address the
+  login may come back to.
 * **Where the token never goes.** It is after the ``#`` of the link, so a browser keeps it off
   every request line, and it is in no log line and no exception. The page sends it in the BODY of
   its call.
@@ -71,10 +74,16 @@ def mark_matches(password_hash: str, mark: Any, *, context: bytes) -> bool:
     return hmac.compare_digest(expected.encode(), mark.encode("utf-8", "replace"))
 
 
+def _address_mark(token: str, address: str) -> str:
+    """What ties a link to the address it goes to. Keyed by the token, which is stored nowhere."""
+    return hmac.new(token.encode(), address.encode("utf-8", "surrogatepass"),
+                    hashlib.sha256).hexdigest()
+
+
 @dataclass(frozen=True)
 class ResetAccount:
-    """The login a link is for. ``proven`` — has the owner of the address ever shown that the
-    mailbox is theirs? A login one person made with another's address is not."""
+    """The login a link is for, as it is stored. ``proven`` — has the owner of the address ever
+    shown that the mailbox is theirs? A login one person made with another's address is not."""
 
     account_id: str
     email: str = field(repr=False)
@@ -99,7 +108,8 @@ class PasswordResets:
     * ``allow_http=True`` — UNSAFE outside a developer's machine: accept a page served without
       TLS, where whoever is on the path can change the page that reads the token.
     * ``trust_store_ttl=True`` — UNSAFE where a key may outlive its TTL: accept a record that says
-      nothing of when it ends. One that says it is held to it all the same.
+      nothing of when it ends. One that says it is held to it all the same. A record that says
+      nothing of an address opens nothing.
     """
 
     def __init__(self, store: KeyValueStore, *, ttl_seconds: int, mark_context: bytes,
@@ -124,6 +134,10 @@ class PasswordResets:
     def _key(self, token: str) -> str:
         return self._prefix + hashlib.sha256(token.encode("utf-8", "replace")).hexdigest()
 
+    def _since_key(self, account_id: str) -> str:
+        login = required_text(account_id, "account_id").encode("utf-8", "surrogatepass")
+        return f"{self._prefix}address:{hashlib.sha256(login).hexdigest()}"
+
     def _page_problem(self, page: Any) -> Optional[str]:
         if not page:
             return "no_page"
@@ -141,17 +155,26 @@ class PasswordResets:
         return "no_sender" if self._sender() is None else self._page_problem(self._page())
 
     async def issue(self, account: ResetAccount) -> str:
-        """A new token for ``account``. It exists only in this answer."""
+        """A new token for ``account``, good for whoever reads ``account.email``: mail it there and
+        nowhere else. It exists only in this answer."""
         token = secrets.token_urlsafe(32)
+        since = await self._store.get(self._since_key(account.account_id)) or ""
         await self._store.set(self._key(token), json.dumps({
-            "user_id": required_text(account.account_id, "account_id"),
+            "user_id": account.account_id,
             "mark": password_mark(account.password_hash, context=self._context),
-            "until": self._clock() + self._ttl}), self._ttl)
+            "address": _address_mark(token, required_text(account.email, "email")),
+            "since": since, "until": self._clock() + self._ttl}), self._ttl)
         return token
 
-    async def read(self, token: Any) -> "Optional[tuple[str, str]]":
-        """``(account id, password mark)`` of a live token, or ``None``. It spends nothing: the
-        mark still has to be compared with the login's (``mark_matches``), as ``confirm`` does."""
+    async def address_changed(self, account_id: str) -> None:
+        """End every link this login was sent until now. Call it in the same act as a change of the
+        login's address. A link never opens a login whose address is another one, called or not;
+        without this call, one sent to an address the login comes BACK to would open it again."""
+        # Kept for twice the life of a link, so it outlives any that was being issued meanwhile.
+        await self._store.set(self._since_key(account_id), secrets.token_hex(16), 2 * self._ttl)
+
+    async def _held(self, token: Any) -> "Optional[tuple[str, str, str]]":
+        """``(account id, password mark, address mark)`` of a live token."""
         if not isinstance(token, str) or not token or len(token) > _MAX_TOKEN:
             return None
         raw = await self._store.get(self._key(token))
@@ -159,37 +182,53 @@ class PasswordResets:
             return None
         try:
             held = json.loads(raw)
-            account_id, mark, until = held["user_id"], held["mark"], held.get("until")
+            account_id, mark, address = held["user_id"], held["mark"], held["address"]
+            since, until = held["since"], held.get("until")
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
             logger.warning("event=password_link_unreadable error=%s", type(exc).__name__)
             return None
-        if not isinstance(account_id, str) or not account_id or not isinstance(mark, str):
+        fields = (account_id, mark, address, since)
+        if not account_id or not all(isinstance(value, str) for value in fields):
             logger.warning("event=password_link_unreadable error=WrongFields")
             return None
-        if until is None and self._trust_ttl:
-            return account_id, mark
-        return (account_id, mark) if is_finite(until) and self._clock() < until else None
+        if not (until is None and self._trust_ttl
+                or is_finite(until) and self._clock() < until):
+            return None
+        changed = await self._store.get(self._since_key(account_id))
+        return None if changed and changed != since else (account_id, mark, address)
+
+    async def read(self, token: Any) -> Optional[str]:
+        """The id of the login a live token is for, or ``None``. It spends nothing and proves
+        nothing: the login may have another password or another address by now, which only
+        ``confirm`` compares."""
+        held = await self._held(token)
+        return None if held is None else held[0]
 
     async def forget(self, token: str) -> None:
         await self._store.delete(self._key(token))
 
     async def confirm(self, token: Any, *,
-                      current_hash: "Callable[[str], Awaitable[Optional[str]]]",
-                      change: "Callable[[str, str], Awaitable[Any]]") -> Optional[str]:
+                      current: "Callable[[str], Awaitable[Optional[ResetAccount]]]",
+                      change: "Callable[[str, str, str], Awaitable[Any]]") -> Optional[str]:
         """Spend a link: the id of the login whose password changed, or ``None``. Every refusal is
         the same ``None``.
 
-        ``current_hash(account_id)`` answers the stored hash of an ACTIVE login, else ``None``.
-        ``change(account_id, expected_hash)`` writes the new password only while the stored hash is
-        still ``expected_hash``, in ONE statement, and answers ``True`` when it wrote."""
-        held = await self.read(token)
+        ``current(account_id)`` answers an ACTIVE login as it is stored now, else ``None``.
+        ``change(account_id, expected_hash, address)`` writes the new password only while the login
+        still has that hash and that address, in ONE statement, and answers ``True`` when it wrote.
+        ``address`` is the one the link was sent to, which this link has just proven."""
+        held = await self._held(token)
         if held is None:
             return None
-        account_id, mark = held
-        stored = await current_hash(account_id)
-        if stored is None or not mark_matches(stored, mark, context=self._context):
+        account_id, mark, address = held
+        login = await current(account_id)
+        if (not isinstance(login, ResetAccount) or login.account_id != account_id
+                or not mark_matches(login.password_hash, mark, context=self._context)
+                or not isinstance(login.email, str)
+                or not hmac.compare_digest(_address_mark(token, login.email).encode(),
+                                           address.encode("utf-8", "replace"))):
             return None
-        if await change(account_id, stored) is not True:
+        if await change(account_id, login.password_hash, login.email) is not True:
             return None
         try:
             await self.forget(token)

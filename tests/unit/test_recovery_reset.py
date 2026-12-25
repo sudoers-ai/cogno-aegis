@@ -2,8 +2,10 @@
 
 import asyncio
 import hashlib
+import itertools
 import json
 import logging
+import random
 from dataclasses import FrozenInstanceError, replace
 
 import pytest
@@ -23,17 +25,18 @@ from cogno_aegis.recovery import reset as module
 CONTEXT = b"panel:"
 PAGE = "https://panel.example/new-password"
 ANA = ResetAccount("login-1", "ana@a.example", "salt$old", proven=True)
+BIA = ResetAccount("login-2", "bia@a.example", "salt$two", proven=True)
 
 
 class Desk:
-    """A deployment: the links, the mails that left, and the stored password of each login."""
+    """A deployment: the links, the mails that left, and the logins as they are stored."""
 
     def __init__(self, redis=True, **options):
         self.clock, self.mails, self.sends = Clock(), [], True
         self.page, self.has_sender = PAGE, True
         self.kv = (RedisKeyValueStore(FakeRedis(self.clock), prefix="t:") if redis
                    else ProcessMemoryStore(clock=self.clock))
-        self.hashes = {"login-1": "salt$old", "login-2": "salt$two"}
+        self.logins = {"login-1": ANA, "login-2": BIA}
         self.links = self.worker(**options)
 
     def worker(self, **options):
@@ -48,21 +51,29 @@ class Desk:
         self.mails.append((email, subject, body))
         return self.sends
 
-    async def current_hash(self, account_id):
+    @property
+    def hashes(self):
+        return {account_id: login.password_hash for account_id, login in self.logins.items()}
+
+    def move(self, email, account_id="login-1"):
+        self.logins[account_id] = replace(self.logins[account_id], email=email)
+
+    async def current(self, account_id):
         await asyncio.sleep(0)
-        return self.hashes.get(account_id)
+        return self.logins.get(account_id)
 
     def change_to(self, new):
-        async def change(account_id, expected):
+        async def change(account_id, expected_hash, address):
             await asyncio.sleep(0)
-            if self.hashes[account_id] != expected:
+            login = self.logins[account_id]
+            if (login.password_hash, login.email) != (expected_hash, address):
                 return False
-            self.hashes[account_id] = new
+            self.logins[account_id] = replace(login, password_hash=new)
             return True
         return change
 
     async def confirm(self, token, new="salt$new", links=None):
-        return await (links or self.links).confirm(token, current_hash=self.current_hash,
+        return await (links or self.links).confirm(token, current=self.current,
                                                    change=self.change_to(new))
 
 
@@ -101,7 +112,7 @@ async def test_two_links_used_at_once_on_two_workers_change_it_once():
 async def test_a_link_is_good_until_its_time_and_not_at_it(desk):
     token = await desk.links.issue(ANA)
     desk.clock.now += 599.5
-    assert await desk.links.read(token) == ("login-1", password_mark("salt$old", context=CONTEXT))
+    assert await desk.links.read(token) == "login-1"
     desk.clock.now += 0.5
     assert await desk.links.read(token) is None and await desk.confirm(token) is None
 
@@ -136,11 +147,10 @@ async def test_the_change_is_refused_when_the_login_is_gone_or_the_write_did_not
     assert await desk.confirm(token) is None                        # no active login
     token = await desk.links.issue(ANA)
     for answer in (False, None, 1, "yes"):
-        async def change(account_id, expected):
-            assert (account_id, expected) == ("login-1", "salt$old")
+        async def change(*given):
+            assert given == ("login-1", "salt$old", "ana@a.example")
             return answer
-        assert await desk.links.confirm(token, current_hash=desk.current_hash,
-                                        change=change) is None
+        assert await desk.links.confirm(token, current=desk.current, change=change) is None
     assert await desk.confirm(token) == "login-1"                   # a failed write spends nothing
 
 
@@ -178,14 +188,15 @@ async def test_a_text_too_long_to_be_a_token_is_not_looked_up():
     assert len(asked) == 1
 
 
-GOOD = {"user_id": "login-1", "mark": "00", "until": 9_000.0}
+GOOD = {"user_id": "login-1", "mark": "00", "address": "00", "since": "", "until": 9_000.0}
 
 
 @pytest.mark.parametrize("record", [
     "not json", "7", "null", "[]", "[" * 100_000, "{}",
     json.dumps({**GOOD, "user_id": 7}), json.dumps({**GOOD, "user_id": ""}),
-    json.dumps({**GOOD, "mark": None}),
-], ids=[f"record-{n}" for n in range(9)])
+    json.dumps({**GOOD, "mark": None}), json.dumps({**GOOD, "address": None}),
+    json.dumps({**GOOD, "since": 0}), json.dumps({"user_id": "login-1", "mark": "00"}),
+], ids=[f"record-{n}" for n in range(12)])
 async def test_a_record_that_cannot_be_read_is_no_link(desk, record, caplog):
     await desk.kv.set("password-reset:" + hashlib.sha256(b"tok").hexdigest(), record, 100)
     assert await desk.worker(trust_store_ttl=True).read("tok") is None
@@ -200,7 +211,7 @@ async def test_a_date_that_is_no_future_moment_is_no_link(desk, until):
     assert await desk.links.read("tok") is None
     assert await desk.worker(trust_store_ttl=True).read("tok") is None
     await desk.kv.set(key, json.dumps(GOOD), 100)
-    assert await desk.links.read("tok") == ("login-1", "00")
+    assert await desk.links.read("tok") == "login-1"
 
 
 async def test_a_record_with_no_date_is_accepted_only_by_name(desk):
@@ -210,7 +221,181 @@ async def test_a_record_with_no_date_is_accepted_only_by_name(desk):
     assert await desk.links.read("tok") is None
     for value in (False, None, 1, "yes"):
         assert await desk.worker(trust_store_ttl=value).read("tok") is None
-    assert await desk.worker(trust_store_ttl=True).read("tok") == ("login-1", "00")
+    assert await desk.worker(trust_store_ttl=True).read("tok") == "login-1"
+
+
+# ── a link belongs to the address it was sent to ─────────────────────────────
+
+
+async def test_a_mailbox_the_login_has_left_sets_no_password(desk):
+    """The address of a login is put right while a link is in the wrong mailbox."""
+    wrong = await desk.links.issue(ANA)
+    desk.move("ana.prado@a.example")
+    assert await desk.confirm(wrong) is None and desk.hashes["login-1"] == "salt$old"
+    right = await desk.links.issue(desk.logins["login-1"])
+    assert await desk.confirm(wrong) is None and await desk.confirm(right) == "login-1"
+
+
+async def test_the_address_is_compared_again_where_the_password_is_written(desk):
+    """It changes between the two: the write is told which address the link was sent to."""
+    token, real = await desk.links.issue(ANA), desk.change_to("salt$new")
+
+    async def late(account_id, expected_hash, address):
+        desk.move("ana.prado@a.example")
+        assert address == "ana@a.example"
+        return await real(account_id, expected_hash, address)
+
+    assert await desk.links.confirm(token, current=desk.current, change=late) is None
+    assert desk.hashes["login-1"] == "salt$old"
+
+
+async def test_an_address_the_login_comes_back_to_opens_none_of_its_old_links(desk):
+    token, other = await desk.links.issue(ANA), await desk.links.issue(BIA)
+    desk.move("ana.prado@a.example")
+    await desk.links.address_changed("login-1")
+    desk.move("ana@a.example")
+    await desk.links.address_changed("login-1")
+    assert await desk.links.read(token) is None and await desk.confirm(token) is None
+    assert await desk.confirm(other) == "login-2"
+    assert await desk.confirm(await desk.links.issue(ANA)) == "login-1"
+
+
+async def test_a_link_that_was_being_issued_while_the_address_changed_dies_with_the_others(desk):
+    real = desk.kv.get
+
+    async def slow(key):
+        kept = await real(key)
+        desk.kv.get = real
+        await desk.links.address_changed("login-1")
+        desk.clock.now += 50
+        return kept
+
+    desk.kv.get = slow
+    token = await desk.links.issue(ANA)                             # it ends 650 s after the change
+    assert await desk.confirm(token) is None
+    desk.clock.now += 599
+    assert await desk.confirm(token) is None
+
+
+async def test_the_change_of_address_is_remembered_for_as_long_as_a_link_may_live():
+    desk = Desk()
+    token = await desk.links.issue(ANA)
+    await desk.links.address_changed("login-1")
+    key, = [k for k in desk.kv._r.keys() if ":address:" in k]
+    assert desk.kv._r.ttl(key) == 1200 and "login-1" not in key
+    desk.clock.now += 1200
+    assert await desk.links.read(token) is None
+    assert await desk.confirm(await desk.links.issue(ANA)) == "login-1"
+
+
+async def test_the_store_tests_no_guess_of_the_address(desk):
+    """The same address leaves two marks that have nothing in common, and not its plain digest."""
+    for _ in range(2):
+        await desk.links.issue(ANA)
+    kept = desk.kv._kept if hasattr(desk.kv, "_kept") else desk.kv._r._kept
+    marks = {json.loads(value)["address"] for value, _ in kept.values()}
+    assert len(marks) == 2 and hashlib.sha256(b"ana@a.example").hexdigest() not in marks
+
+
+@pytest.mark.parametrize("login", [
+    None, "salt$old", ("login-1", "ana@a.example", "salt$old"), replace(ANA, email=None),
+    replace(ANA, email=""), replace(ANA, email="Ana@a.example"), replace(ANA, account_id="login-2")],
+    ids=[f"answer-{n}" for n in range(7)])
+async def test_a_link_opens_only_the_very_login_it_was_sent_to(desk, login):
+    token = await desk.links.issue(ANA)
+    desk.logins["login-1"] = login
+
+    async def never(*given):
+        raise AssertionError("nothing may be written")
+
+    assert await desk.links.confirm(token, current=desk.current, change=never) is None
+
+
+async def test_text_that_is_not_plain_breaks_nothing(desk):
+    odd = desk.logins["login-\ud800"] = ResetAccount("login-\ud800", "a\ud800@a.example", "salt$old")
+    before = await desk.links.issue(odd)
+    await desk.links.address_changed("login-\ud800")
+    after = await desk.links.issue(odd)
+    assert await desk.confirm(before) is None and await desk.confirm(after) == "login-\ud800"
+    await desk.kv.set("password-reset:" + hashlib.sha256(b"tok").hexdigest(), json.dumps(
+        {**GOOD, "mark": password_mark("salt$old", context=CONTEXT), "address": "\ud800"}), 100)
+    assert await desk.links.read("tok") == "login-1" and await desk.confirm("tok") is None
+
+
+async def test_a_link_goes_to_an_address():
+    for email in ("", " ", None):
+        with pytest.raises(ValueError, match="^email is required"):
+            await Desk().links.issue(replace(ANA, email=email))
+    with pytest.raises(ValueError, match="^account_id "):
+        await Desk().links.address_changed("")
+
+
+class Story:
+    """A login whose owner asks for links, moves between two addresses and changes the password
+    while time goes by. ``told`` — is ``address_changed`` called? The story keeps its own account of
+    each link: where it went, and what has happened since."""
+
+    STEPS = ("ask", "move", "password", "old", "new", "twice", "time")
+
+    def __init__(self, told, redis=False):
+        self.desk, self.told = Desk(redis=redis), told
+        self.sent, self.used, self.changes, self.moves = [], set(), 0, 0
+
+    @property
+    def login(self):
+        return self.desk.logins["login-1"]
+
+    async def use(self, link):
+        token, address, ends, changes, moves = link
+        good = (self.desk.clock.now < ends and changes == self.changes
+                and (moves == self.moves if self.told else address == self.login.email))
+        before = self.login
+        done = await self.desk.confirm(token, f"salt$set-{self.changes + 1}")
+        assert done == ("login-1" if good else None)
+        if done:
+            assert address == before.email and token not in self.used
+            self.used.add(token)
+            self.changes += 1
+        else:
+            assert self.login == before
+
+    async def step(self, step):
+        if step == "ask":
+            self.sent.append((await self.desk.links.issue(self.login), self.login.email,
+                              self.desk.clock.now + 600, self.changes, self.moves))
+        elif step == "move":
+            self.moves += 1
+            self.desk.move(("ana@a.example", "ana.prado@a.example")[self.moves % 2])
+            if self.told:
+                await self.desk.links.address_changed("login-1")
+        elif step == "password":
+            self.changes += 1
+            self.desk.logins["login-1"] = replace(self.login,
+                                                  password_hash=f"salt$own-{self.changes}")
+        elif step == "time":
+            self.desk.clock.now += 300
+        elif self.sent:
+            for link in {"old": self.sent[:1], "new": self.sent[-1:],
+                         "twice": self.sent[-1:] * 2}[step]:
+                await self.use(link)
+
+    async def tell(self, steps):
+        for step in steps:
+            await self.step(step)
+        for link in self.sent:
+            await self.use(link)
+        return len(self.used)
+
+
+@pytest.mark.parametrize("told", [True, False], ids=["told", "not-told"])
+async def test_in_every_order_of_events_a_password_is_set_through_the_current_address_once(told):
+    set_through = 0
+    for steps in itertools.product(Story.STEPS, repeat=4):
+        set_through += await Story(told).tell(steps)
+    dice = random.Random(7)
+    for _ in range(150):
+        set_through += await Story(told, redis=True).tell(dice.choices(Story.STEPS, k=25))
+    assert set_through > 1_000                                      # and the good links still open
 
 
 # ── the mail ─────────────────────────────────────────────────────────────────
