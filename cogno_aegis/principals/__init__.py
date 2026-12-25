@@ -6,7 +6,9 @@ What the library fixes is the direction of every doubt, which is a refusal.
 
 * :mod:`~cogno_aegis.principals.roles` — what a role name means (:class:`RoleSet`,
   :class:`LoginRoles`). Unknown, blank or malformed is the least privileged;
-* :mod:`~cogno_aegis.principals.resolvers` — from a request to a caller and a company.
+* :mod:`~cogno_aegis.principals.resolvers` — from a request to a caller and a company;
+* :mod:`~cogno_aegis.principals.tokens` — the signed token of a login (``jwt`` extra);
+* :mod:`~cogno_aegis.principals.login` — the login behind the token, read again.
 """
 
 from cogno_aegis.principals.errors import (
@@ -18,6 +20,7 @@ from cogno_aegis.principals.errors import (
     ReservedIdError,
     TokenRefused,
 )
+from cogno_aegis.principals.login import ActiveLoginCheck
 from cogno_aegis.principals.resolvers import (
     ApiKeyTenantResolver,
     HeaderIdentityResolver,
@@ -34,6 +37,7 @@ from cogno_aegis.principals.resolvers import (
     patch_refusal,
 )
 from cogno_aegis.principals.roles import LoginRoles, RoleSet
+from cogno_aegis.principals.tokens import LoginClaims, Principal, TokenVerifier, token_claims
 
 __all__ = [
     # roles
@@ -53,6 +57,12 @@ __all__ = [
     "TokenIdentityResolver",
     "in_reserved_ids",
     "patch_refusal",
+    # tokens and logins
+    "Principal",
+    "LoginClaims",
+    "TokenVerifier",
+    "token_claims",
+    "ActiveLoginCheck",
     # errors
     "AccessRefused",
     "CallRefused",
