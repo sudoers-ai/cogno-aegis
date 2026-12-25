@@ -64,6 +64,36 @@
 - `is_blank_secret`: is this no secret at all? Absent, empty, or nothing but whitespace, zero-width
   characters and NULs. The route guards warn when they are built with one, and
   `InternalOnlyMiddleware` also when `local_without_key` is on.
+- `cogno_aegis.principals`: who is calling, and what they may do. The host's tables (roles, routes,
+  rules) are arguments; what the library fixes is that every doubt is a refusal.
+  - `RoleSet` and `LoginRoles`: one normalisation of a role name and an exact comparison after it.
+    A role that is missing, malformed or not in the set is the least privileged, and
+    `is_declared_least` tells the least role by its own name from a name nobody declared.
+  - `HeaderIdentityResolver`, `StaticTenantResolver` and `ApiKeyTenantResolver`: from a request to a
+    caller and a company. What a request says of its own caller, role or company is believed only by
+    a named option, and a key of one company with the name of another is refused. `ServerMark` marks
+    the server's own requests, `in_reserved_ids` keeps an id for them, and `InMemoryIdentityStore` is
+    the directory for tests.
+  - `TokenVerifier` checks the signed token of a login (new `jwt` extra) and `ActiveLoginCheck`
+    reads the login again: gone, switched off or changed is a 401, and a store that fails a 503.
+  - `AccessGuard`: may this caller make this call. Every company the call names, in the path, in the
+    query and in the body, is the caller's own, or the call is refused. A route in no list of the
+    `RouteTable` is the platform's, a read of a company is its administrator's unless it is in
+    `open_reads`, and a guard with no credential to check does not start (`NoCredentialError`). A
+    service key has at least 32 bytes, and one of nothing but blanks (`is_blank_secret`) is refused
+    whatever its length, as the secret of the tokens is. A route is decided by its full path, with
+    every mount and every prefix, and one whose full path cannot be told is refused. A company in a
+    body is read from `application/json` alone, up to 64 KiB (`413`) and for 5 seconds (`408`).
+    `principals.fastapi_auth` turns it into FastAPI dependencies (the `fastapi` extra).
+  - `CallCredentials`, `CallPolicy` and `LinkCallCredentials`: a credential that lives for one call
+    and names its company, its method and its route.
+  - `check_marking_authority` with `MarkingRule` and `AdminMarks`: who may give or take a role or a
+    persona. With no rule for a write, or with one that fails, the answer is no.
+  - `admin_reach` and its family: who may reach a persona that administers.
+  - `company_disabled`: a company that cannot be confirmed active is switched off, and so is one the
+    store does not know.
+- `LOGGING.md` lists the events of `principals`, and a test keeps the document and the code the same.
+- `docs/GUARD.md`: what a host declares for the guard to look in the right place.
 
 ### Breaking
 

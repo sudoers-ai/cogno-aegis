@@ -522,21 +522,87 @@ own administrator, or for an id that came out of a token you signed.
 `InMemoryAccountStore(account_type=…)`. The library gives no role a meaning: `has_role(account,
 {"KEEPER"})` takes the set.
 
-## 9. Logging
+## 9. Who is calling: `cogno_aegis.principals`
+
+Build the tables once, at startup. They are yours: the library ships none.
+
+```python
+from cogno_aegis.principals import (AccessGuard, ActiveLoginCheck, LoginRoles, RouteTable,
+                                    TokenVerifier)
+from cogno_aegis.principals.fastapi_auth import make_access_dependency, require_active_login
+
+guard = AccessGuard(
+    roles=LoginRoles(admin="OWNER", platform=frozenset({"OPERATOR"})),
+    routes=RouteTable(tenant_fragments=("/company/{tenant_id}",),
+                      open_reads=frozenset({"/v1/company/{tenant_id}/usage"})),
+    tokens=TokenVerifier(settings.token_secret, audience="desk"),
+    on_refused=write_audit_line)
+logins = ActiveLoginCheck(login_rows, password_mark=mark_of_a_hash)
+auth = require_active_login(make_access_dependency(guard), logins, guard)
+app.include_router(admin_routes, dependencies=[Depends(auth)])
+```
+
+Notes:
+
+- **No secret, no guard.** With nothing to check, `AccessGuard` raises `NoCredentialError`. Do not
+  catch it to mount the routes without a guard.
+- **A new route is born closed.** One that is in no list of the `RouteTable` needs a global
+  administrator, and every read of a company needs its administrator unless its whole template is in
+  `open_reads`, the routes of `query_scoped` and `body_scoped` included.
+- **A route is its full path.** Write the templates of the tables as the application serves them, with
+  the prefix of the router and the path of the mount, and without a proxy's `root_path`. A request
+  whose full path cannot be told is a `403` for everybody. [GUARD.md](GUARD.md) has the whole contract.
+- **A call names one company, the caller's.** Another one anywhere in it (path, query, body, a name
+  that is repeated) is a `403`, and so is a route about a company with none named. For the routes of
+  `body_scoped` the dependency reads the body, which has to be `application/json`, up to
+  `max_body_size` (a `413`) and for `body_deadline_s` (a `408`); whoever calls `guard.authorize`
+  directly passes `RouteCall.body_tenants`. An endpoint that declares its body as a parameter has it
+  read by FastAPI first: put the limit of those in front of the application.
+- **The endpoint keeps its own check** of the company, as a second lock.
+- **What the guard does not see**: a company a route reads in a header or under another parameter
+  name, and the rows of a `self_*` route. The endpoint compares them with `principal.tenant_id`.
+- **The service key and the token's secret have at least 32 bytes** (`cogno_aegis.generate_secret()`).
+  The options that accept a shorter one are for the days it takes to change it, and each start logs
+  `event=short_secret_allowed` until they are gone, and never how long the secret is.
+- **The token must carry what the login check compares**: `role`, `tenant_id`, `is_global_admin`
+  (a boolean) and `pw`, the mark of the password (the same `password_mark` function on both sides).
+  Call `logins.forget(user_id)` where a login changes, and this process feels it at once.
+- **`login_rows` is yours**: `await login_rows.get(user_id)` is the row of a login (`role`, `tenant_id`,
+  `is_global_admin`, `password_hash`, `active`) or `None`. The store of section 8 is not that as it is,
+  and handed over it is a `503` for everybody. Wrap it: ask `get(user_id, tenant_id=ANY_TENANT)`, answer
+  `None` where `may_log_in` is not `True`, and say `is_global_admin` yourself.
+- **A request does not say who it is.** `HeaderIdentityResolver` believes the fields of a request
+  only with `trust_request_identity=True` (and `trust_request_role=True`), for a route that only a
+  gateway which authenticated the caller can reach.
+- **Refusals carry a closed reason and no data.** `on_refused` receives the exception with the
+  principal, the actor and the call, for your own audit line. The library logs none of those.
+- **Ask `check_marking_authority` first**, before anything that reads a store, in every door that
+  creates, edits, switches off or deletes an identity or a login.
+- **The caller and the company come from one proof.** An identity does not say of which company it is.
+  If you resolve the caller from a token, keep the token's company beside it, and refuse a request
+  whose other credential names another.
+- **`company_disabled` needs its store.** With no store nobody is served, and
+  `serve_without_store=True` is for a command-line entry point. `get` answers `None` for a company it
+  does not know, never a default configuration: every company needs its row, the one of a public page
+  included.
+
+## 10. Logging
 
 The library emits `key=value` lines: an input rejected, a crisis pattern matched (locale
 only, never the text), a limit of `recovery` reached or a record of it that cannot be read, what was
 done with an invite, a store of used OAuth states or a function that returns a key
 that failed, a gateway refused, a guard built closed, open or with a key that nobody holds, a
-password hash that cannot be checked. It logs no keys, codes, passwords, secrets, tokens,
-signatures or plaintext, and nothing a request carried. Configure level per package:
+password hash that cannot be checked, a caller refused, a check on one that could not be made. It
+logs no keys, codes, passwords, secrets, tokens, signatures or plaintext, and nothing a request
+carried. Configure level per package:
 `logging.getLogger("cogno_aegis").setLevel("INFO")`. See [../LOGGING.md](../LOGGING.md).
 
-## 10. What aegis does NOT do (host / other libs)
+## 11. What aegis does NOT do (host / other libs)
 
-- **RBAC / permissions** — the host's: aegis has no table of roles and does not say what one may do. It
-  answers whether an account's role is in a set you pass (`has_role`), and it raises a person you count
-  as a guest to the staff role you name, once a code proved the address (`make_role_elevation`).
+- **The tables of roles, routes and rules** — the host's: aegis ships none, and `principals` applies the
+  ones you pass. Elsewhere it answers whether an account's role is in a set you pass (`has_role`), and it
+  raises a person you count as a guest to the staff role you name, once a code proved the address
+  (`make_role_elevation`).
 - **Durable stores** — aegis gives the protocols, and stores in memory for development and tests.
   Only the short-lived records of `recovery` have one for production, `RedisKeyValueStore`, over your
   client.
