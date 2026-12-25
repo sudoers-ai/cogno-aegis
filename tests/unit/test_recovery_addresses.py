@@ -43,7 +43,7 @@ def test_an_address_is_read_up_to_its_maximum_length():
 
 def test_only_a_domain_the_company_declared_matches():
     assert company_domain_matches("ana@a.example", ["b.example", "A.example"]) is True
-    assert company_domain_matches("ana@c.example", ["b.example", "a.example"]) is False
+    assert company_domain_matches("ana@b.example", ["c.example", "a.example"]) is False
     assert company_domain_matches("ana@x.a.example", {"a.example"}) is False
     assert company_domain_matches("ana@a.example", {"x.a.example"}) is False
     for email in ("", "ana", "ana@", None):
