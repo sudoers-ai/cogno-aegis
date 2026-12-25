@@ -351,6 +351,32 @@ async def test_the_whole_path_a_mounted_application_reads_has_the_root_path_too(
     assert (await _get(guarded, "/s/tools/numbers\n", "/s"))[0] == 404
 
 
+@pytest.mark.parametrize("mounts, listed, whole", [
+    (["/t/{tenant}"], "/t/{tenant}/metrics", False), (["/t/{tenant}"], "/t/{of}/metrics", False),
+    (["/t/{tenant}"], "/metrics", False), (["/t/{tenant}"], "/{any}/{one}/metrics", False),
+    (["/t/{tenant}", "/u/{user}"], "/t/{tenant}/u/{user}/metrics", False),
+    (["/t/{tenant}", "/u/{user}"], "/u/{user}/metrics", False),
+    (["/t/{tenant}"], "/t/{tenant}", True), (["/t/{tenant}"], "/t", True),
+    (["/t/{tenant}"], "/t/{rest:path}", True), (["/t/{tenant}", "/u/{user}"], "/t/{tenant}", True)])
+@pytest.mark.parametrize("root, with_root", [("", False), ("/served", False), ("/served", True)])
+async def test_a_guard_inside_a_mount_reads_the_parameters_of_its_prefix(mounts, listed, whole, root,
+                                                                         with_root):
+    """The mount writes the tenant that was asked for in the ``root_path``; the list has its name."""
+    routes = Router(routes=[Route("/metrics", _says(HIDDEN)), Route("/open", _says(OPEN))])
+    bare = routes
+    # Listed with the prefix of the server too, where the list begins at the first mount.
+    listed = root + listed if with_root and listed.startswith("/t") else listed
+    guarded = InternalOnlyMiddleware(routes, paths=["/v/{other}", listed])
+    for prefix in reversed(mounts):
+        bare, guarded = (Starlette(routes=[Mount(prefix, app=app)]) for app in (bare, guarded))
+    for name in ("acme", ".", "7", "a b", "\uff0e", "{tenant}", "%41", "t", "a\rb"):
+        at = root + "".join(prefix.partition("{")[0] + name for prefix in mounts)
+        assert (await _get(bare, f"{at}/metrics", root))[2] == HIDDEN
+        assert (await _get(guarded, f"{at}/metrics", root))[0] == 404
+        assert ((await _get(guarded, f"{at}/open", root))[2] == OPEN) is not whole
+    assert (await _get(bare, f"{root}/t//metrics", root))[0] == 404     # no name at all is no tenant
+
+
 @pytest.mark.parametrize("depth", [0, 1, 31])
 async def test_the_root_path_is_found_behind_what_wraps_the_application(depth):
     bare = app = _Rooted(Starlette(routes=[Route("/metrics", _says(HIDDEN))]), "/served")

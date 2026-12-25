@@ -30,6 +30,7 @@ carried, a path or an address.
 from __future__ import annotations
 
 import ipaddress
+import itertools
 import json
 import logging
 import re
@@ -240,12 +241,17 @@ class _PathGuard:
         return any(under(pattern, spellings) for pattern in self._listed(roots))
 
     def _listed(self, roots: Iterable[str]) -> Iterable[_Pattern]:
-        """The guarded paths, and without the ``root_path`` those that were listed with it."""
+        """The guarded paths, and without the ``root_path`` those that were listed with it, or with
+        the end of it: a mount may be inside another, or under a prefix the list knows nothing of. A
+        parameter stands for any one segment there too, since inside ``/t/{tenant}`` the
+        ``root_path`` is ``/t/acme``. One that is itself under a guarded path leaves nothing open."""
         yield from self._paths
-        for prefix in {tuple(part for part in root.split("/") if part not in _IDLE) for root in roots}:
-            for pattern in self._paths:
-                if pattern[:len(prefix)] == prefix:
-                    yield pattern[len(prefix):]
+        for parts in (root.split("/") for root in roots):
+            for pattern, start in itertools.product(self._paths, range(len(parts))):
+                reached = list(_reached(pattern, parts[start:]))
+                if any(len(pattern) in at for at in reached):
+                    yield ()
+                yield from (pattern[done:] for done in reached[-1])
 
 
 # ── the key, or this machine ─────────────────────────────────────────────────────────

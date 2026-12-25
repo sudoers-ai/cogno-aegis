@@ -211,7 +211,9 @@ async def test_the_root_path_itself_is_the_whole_application():
     for path in ("/in", "/in/", "/in/x", "/x"):
         assert not await _reaches(_scope(path, client=REMOTE, root_path="/in"), paths=["/in"])
     assert await _reaches(_scope("/x", client=REMOTE), paths=["/in"])
-    assert await _reaches(_scope("/in", client=REMOTE, root_path="/in"), paths=["/{name}"])
+    assert await _reaches(_scope("/in", client=REMOTE, root_path="/in"), paths=["/on/{name}"])
+    # A parameter is any segment, one of the root path too: this list may be "/in", so nothing is open.
+    assert not await _reaches(_scope("/in", client=REMOTE, root_path="/in"), paths=["/{name}"])
 
 
 @pytest.mark.parametrize("path", [None, b"/metrics", 7, "metrics", "*", "http://a.example.com/x"])

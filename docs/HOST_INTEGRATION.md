@@ -342,7 +342,10 @@ app.add_middleware(
   Guard the whole folder, or keep the file out of a folder that is served.
 - **`root_path`**: list a path with the prefix or without it. The guard knows the prefix the server
   gives and the application's own, so add it with `app.add_middleware`, or around the application
-  itself; a wrapper that does not show what it wraps (as `.app`) would hide the application's own.
+  itself; a wrapper that does not show what it wraps (as `.app`) would hide the application's own. A
+  guard inside a mount takes the paths with the prefix of the mount (`/t/{tenant}/metrics`) or without
+  it. A parameter stands for any one segment, one of the prefix too, so under a `root_path` a list
+  that begins with one guards more: `/{tenant}/debug` is then `/debug` as well.
 - A path that could not be guarded raises `ValueError` when it is given, and so do an empty list and,
   in `added_paths`, a plugin that added nothing, a list that is not a copy, and a new route with no
   path of its own (a router included whole, a host): list its paths yourself. Call it only when the
