@@ -361,10 +361,13 @@ app.add_middleware(
 - **A long path costs a bounded amount of work.** The first 64 segments of a path are compared, of its
   first 8192 characters. When these say that it is no guarded path, it passes, however long it is; when
   they do not (`/./././` and so on), it is refused like a guarded one. A `root_path` longer than that
-  closes everything under it.
+  closes the whole application.
 - **It compares names, not files.** A file server may give a guarded file another name: a link inside
   the folder, `index.html` under the name of its folder, another case on a file system that ignores it.
-  Guard the whole folder, or keep the file out of a folder that is served.
+  You MUST guard the whole folder, or keep the file out of a folder that is served. And you MUST let
+  nobody write in a served folder who may not publish: **whoever can write there can publish**. A link
+  they put in it is an open name for a guarded file of the folder, and for any file the process can read
+  where the file server follows links out of it. The guard cannot see that.
 - **`root_path`**: list a path with the prefix or without it. The guard knows the prefix the server
   gives and the application's own, so add it with `app.add_middleware`, or around the application
   itself; a wrapper that does not show what it wraps (as `.app`) would hide the application's own. A
