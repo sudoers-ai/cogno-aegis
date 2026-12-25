@@ -24,7 +24,8 @@ import math
 from dataclasses import replace
 from typing import Any, Awaitable, Callable, Optional
 
-from cogno_aegis.principals.errors import AccessRefused, MissingPackageError, NoCredentialError
+from cogno_aegis.errors import MissingExtraError
+from cogno_aegis.principals.errors import AccessRefused, NoCredentialError
 from cogno_aegis.principals.guard import AccessGuard, RouteCall
 from cogno_aegis.principals.login import ActiveLoginCheck
 from cogno_aegis.principals.request_body import (BODY_DEADLINE_S, MAX_BODY_SIZE, BodyNotRead,
@@ -40,7 +41,7 @@ def _needs_fastapi() -> None:
     try:
         import fastapi  # noqa: F401
     except ImportError as exc:
-        raise MissingPackageError("fastapi", "fastapi") from exc
+        raise MissingExtraError("fastapi", "fastapi") from exc
 
 
 def _needs_a_guard(guard: Any) -> None:

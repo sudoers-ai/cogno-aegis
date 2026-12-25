@@ -16,8 +16,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable, ClassVar, Mapping, Optional, Sequence, Tuple
 
+from cogno_aegis.errors import MissingExtraError
 from cogno_aegis.hmac_auth import is_blank_secret
-from cogno_aegis.principals.errors import MissingPackageError, TokenRefused
+from cogno_aegis.principals.errors import TokenRefused
 
 logger = logging.getLogger(__name__)
 
@@ -169,7 +170,7 @@ class TokenVerifier:
         try:
             import jwt
         except ImportError as exc:
-            raise MissingPackageError("jwt", "PyJWT") from exc
+            raise MissingExtraError("jwt", "PyJWT") from exc
         self._jwt = jwt
         self._secret = secret
         self._audience = audience

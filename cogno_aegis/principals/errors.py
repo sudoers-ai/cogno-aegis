@@ -12,16 +12,6 @@ from typing import Any, Dict, Optional, Tuple
 from cogno_aegis.errors import AegisError
 
 
-class MissingPackageError(AegisError, ImportError):
-    """An optional package is needed and is not installed. ``extra`` is what to install
-    (``pip install "cogno-aegis[<extra>]"``)."""
-
-    def __init__(self, extra: str, package: str) -> None:
-        super().__init__(f"this needs the '{package}' package: pip install \"cogno-aegis[{extra}]\"")
-        self.extra = extra
-        self.package = package
-
-
 class NoCredentialError(AegisError, ValueError):
     """A guard was asked for with nothing a caller could prove who it is with, or a route with no
     guard. It is for the application to stop on: nothing here serves such a route open."""

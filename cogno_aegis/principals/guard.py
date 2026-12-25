@@ -21,7 +21,7 @@ import logging
 from dataclasses import dataclass, fields, replace
 from typing import Any, Callable, Dict, FrozenSet, Optional, Protocol, Sequence, Tuple
 
-from cogno_aegis.hmac_auth import compare_secret
+from cogno_aegis.asgi import _same
 from cogno_aegis.principals.errors import AccessRefused, NoCredentialError, TokenRefused
 from cogno_aegis.principals.login import RefusalHook, tell
 from cogno_aegis.principals.roles import LoginRoles
@@ -352,11 +352,3 @@ def _is_own(principal: Principal, tenant_id: Optional[str]) -> bool:
     """Is ``tenant_id`` the principal's own company? A company nobody named is nobody's."""
     return (isinstance(tenant_id, str) and bool(tenant_id.strip())
             and principal.tenant_id == tenant_id)
-
-
-def _same(presented: str, secret: str) -> bool:
-    """Constant-time equality in which a value that has no bytes matches nothing."""
-    try:
-        return compare_secret(presented, secret) is True
-    except UnicodeError:
-        return False

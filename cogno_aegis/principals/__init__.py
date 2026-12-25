@@ -23,7 +23,6 @@ from cogno_aegis.principals.company_status import company_disabled, disabled_fro
 from cogno_aegis.principals.errors import (
     AccessRefused,
     CallRefused,
-    MissingPackageError,
     NoCredentialError,
     RequestRefused,
     ReservedIdError,
@@ -123,7 +122,6 @@ __all__ = [
     "AccessRefused",
     "CallRefused",
     "MarkingRefused",
-    "MissingPackageError",
     "NoCredentialError",
     "RequestRefused",
     "ReservedIdError",

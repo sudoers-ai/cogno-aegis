@@ -10,12 +10,11 @@ from types import SimpleNamespace
 import jwt
 import pytest
 
-from cogno_aegis import AegisError, is_blank_secret
+from cogno_aegis import AegisError, MissingExtraError, is_blank_secret
 from cogno_aegis.principals import (
     AccessGuard,
     LoginClaims,
     LoginRoles,
-    MissingPackageError,
     Principal,
     RouteTable,
     TokenRefused,
@@ -212,7 +211,7 @@ def test_without_the_package_it_says_so_when_it_is_built(monkeypatch):
         return real(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", missing)
-    with pytest.raises(MissingPackageError) as caught:
+    with pytest.raises(MissingExtraError) as caught:
         verifier()
     assert caught.value.extra == "jwt" and isinstance(caught.value, ImportError)
     assert "cogno-aegis[jwt]" in str(caught.value)

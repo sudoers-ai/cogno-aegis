@@ -7,11 +7,11 @@ import pytest
 from fastapi import Depends, FastAPI, Request
 from fastapi.testclient import TestClient
 
+from cogno_aegis import MissingExtraError
 from cogno_aegis.principals import (
     AccessGuard,
     ActiveLoginCheck,
     LoginRoles,
-    MissingPackageError,
     NoCredentialError,
     Principal,
     RouteTable,
@@ -235,6 +235,6 @@ def test_without_the_package_it_says_so_when_it_is_built(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", missing)
     for build in (lambda: make_access_dependency(None), lambda: require_tenant_admin(None, None),
                   lambda: require_active_login(None, None, None)):
-        with pytest.raises(MissingPackageError) as caught:
+        with pytest.raises(MissingExtraError) as caught:
             build()
         assert caught.value.extra == "fastapi"
