@@ -28,6 +28,8 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # A job takes a minute or two. One that hangs is stopped here, not after GitHub's six hours.
+    timeout-minutes: 10
     strategy:
       matrix:
         python-version: ["3.10", "3.11", "3.12"]
@@ -45,4 +47,8 @@ jobs:
       - name: Type-check (mypy)
         run: mypy cogno_aegis
       - name: Unit tests
-        run: pytest tests/unit -q --cov=cogno_aegis --cov-report=term-missing --cov-fail-under=90
+        # A test that is still running after 120 s has the stack of every thread printed: where it hangs
+        # is in the log before the job is stopped.
+        run: >-
+          pytest tests/unit -q --cov=cogno_aegis --cov-report=term-missing --cov-fail-under=90
+          -o faulthandler_timeout=120

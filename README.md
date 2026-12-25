@@ -2,14 +2,15 @@
 
 **Pure security primitives for the Cogno stack** — authenticated encryption at
 rest, constant-time HMAC/secret verification, a neutral input-size + crisis
-screen, and the flows that let somebody in without the usual key.
+screen, OAuth grants, guards in front of a route, login accounts, and the flows
+that let somebody in without the usual key.
 Infra-agnostic, host-injected, **fail-loud**, deps-minimal.
 
 > _aegis_ (αἰγίς) — the shield. The pure, reusable security core extracted from the
-> parent Cogno SaaS (`core/{crypto,auth,input_guard}.py`). Logins, roles and budgets stay
-> **with the host**. What `cogno_aegis.recovery` keeps, in the store the host gives it, ends by
-> itself: digests, counts, and an open hold, which has in it the e-mail address its code goes to
-> and the name of the person.
+> parent Cogno SaaS (`core/{crypto,auth,input_guard}.py`). Durable stores, budget
+> guards and what each role may do stay **with the host**: a role is a name the host passes in. What
+> `cogno_aegis.recovery` keeps, in the store the host gives it, ends by itself: digests, counts, and
+> an open hold, which has in it the e-mail address its code goes to and the name of the person.
 
 ## Why
 
@@ -21,6 +22,9 @@ read its key straight from environment variables. cogno-aegis inverts both:
   reads no environment and holds no global state.
 - **Fail loud** — a missing backend or a bad key/ciphertext **raises**
   (`CryptoUnavailableError` / `DecryptionError`); it never degrades to plaintext.
+- **Refuse by default** — in every check that lets somebody in, an exception, an empty
+  answer or a value that cannot be read is a refusal, and a switch that opens something
+  is armed only by the literal `True`.
 - **Core signals, host decides** — the input guard returns a structured
   `GuardResult`, never user-facing text. The host renders the message.
 
@@ -29,6 +33,9 @@ read its key straight from environment variables. cogno-aegis inverts both:
 ```bash
 pip install cogno-aegis            # hmac + input-guard + recovery (stdlib only, zero deps)
 pip install "cogno-aegis[crypto]"  # + AES-256-GCM (pulls `cryptography`)
+pip install "cogno-aegis[oauth]"   # + the OAuth code exchange (pulls `httpx`)
+pip install "cogno-aegis[fastapi]" # + the gateway guard as a FastAPI dependency
+pip install "cogno-aegis[bcrypt]"  # + bcrypt password hashes brought from elsewhere
 ```
 
 ## The primitives
@@ -60,6 +67,11 @@ sig = hmac_sign(secret, request_body)            # "sha256=…" (X-Hub-Signature
 hmac_verify(secret, request_body, header_sig)    # constant-time bool
 compare_secret(header_api_key, expected_key)     # constant-time, bytes-safe
 ```
+
+**A blank secret is no secret**: `hmac_sign` raises `ValueError` for one, `hmac_verify` and
+`compare_secret` answer `False`, even to a signature made with that same blank and to two that are
+equal. An empty one is blank, and so is one of nothing but whitespace, zero-width characters or NULs
+(`is_blank_secret`). What a caller must not assume: that an empty secret means "no check".
 
 These are the primitives the per-channel webhook verifiers (cogno-gateway) build
 on — aegis owns the cryptography, the edge libs keep their channel glue.
@@ -147,13 +159,96 @@ Three things a host has to know before it uses this, all in
 call `address_changed` whenever the address of a login changes, watch the count of codes of a company,
 and have Redis 6.2 or later.
 
+### 5. `oauth` — a tenant's OAuth grant
+
+```python
+from cogno_aegis.oauth import (
+    InMemoryOAuthVault, InMemoryUsedStates, build_google_auth_url, exchange_google_code,
+    feature_status, sign_oauth_state, verify_oauth_state,
+)
+
+vault = InMemoryOAuthVault(cipher=cipher)            # tokens encrypted, one set per tenant+provider
+used = InMemoryUsedStates()                          # or your own UsedStates, shared by every process
+
+# `browser` is a random value in a cookie of this browser
+state = sign_oauth_state("google", tenant_id, state_secret, browser=browser)
+url = build_google_auth_url(client_id, redirect_uri=callback, state=state, scopes=MY_SCOPES)
+
+# in the callback
+who = await verify_oauth_state(request_state, state_secret, provider="google",
+                               browser=cookie, used=used, max_age=300)  # (provider, tenant) or None
+tokens = await exchange_google_code(creds, code=code, redirect_uri=callback,
+                                    requested_scopes=MY_SCOPES)         # or OAuthExchangeError
+await vault.set_tokens(who[1], who[0], tokens)
+
+feature_status(tokens, {"calendar": CALENDAR_SCOPES}, supersets=MY_BROADER_SCOPES)
+```
+
+This is a **grant** of access to a provider's account, not a login: it does not say who the person
+at the browser is. A `state` is good once, and only in the browser it was minted for.
+
+The scopes, the features and the table of broader scopes are the host's, always arguments. A
+durable vault implements the `OAuthVault` protocol. Tokens and secrets are left out of every
+`repr`, and a failed exchange raises with a closed reason and the HTTP status, nothing else.
+
+### 6. `asgi` — a guard in front of a route
+
+```python
+from cogno_aegis.asgi import InternalOnlyMiddleware, added_paths
+
+before = list(app.router.routes)
+instrument(app)                                      # a plugin mounts /metrics
+app.add_middleware(InternalOnlyMiddleware, paths=added_paths(app, before), key=read_operator_key)
+```
+
+The guarded paths answer whoever sends `Authorization: Bearer <key>`; everybody else reads the 404 of
+a path that is not there, however the path was written. A caller on the same machine needs the key
+too: behind a reverse proxy or a tunnel every visitor looks local. `local_without_key=True` opens a
+door with no key to what looks local, for a machine where nothing relays requests. A path with a `..`,
+a backslash or a NUL in it is refused whatever it is for.
+
+```python
+from cogno_aegis.asgi import GatewayOnlyMiddleware
+
+app.add_middleware(GatewayOnlyMiddleware, paths=["/turn"], secret=edge_secret, header="X-Edge-Key")
+```
+
+`GatewayOnlyMiddleware` is for a route that believes what the request says about its caller: 401
+without the secret. With no secret configured it answers the 404 of a path that is not there, to every
+method and body; only `open_without_secret=True`, the literal, opens it. `make_gateway_guard` is the
+same rule as a FastAPI dependency of one route.
+
+### 7. `accounts` — login accounts, and who proved the address
+
+```python
+from cogno_aegis.accounts import ANY_TENANT, InMemoryAccountStore, ScopedCodeStore, has_role
+
+store = InMemoryAccountStore()                       # or your own AccountStore
+
+# somebody signs up and types the code mailed to them: `mailed_to` is where that code went
+await store.create(email=e, password=p, tenant_id=t, role="OWNER", confirmed_address=mailed_to)
+# an administrator invites a person: nobody has shown the mailbox is theirs
+await store.create(email=e, password=random, tenant_id=t, role="EDITOR", confirmed_address=None)
+
+account = await store.authenticate(e, p)             # None, at the same cost, whatever the reason
+has_role(account, {"KEEPER"})                        # the roles are yours
+
+codes = ScopedCodeStore(kv, door="sign-up", tenant_id=None)   # one door's codes, for your OTP service
+```
+
+An invited account cannot log in, is found by no address lookup, and does not hold the address: the
+owner of the mailbox can still sign up. It becomes an account like the others when a password is set
+through what was mailed to that address (`change_password(..., confirmed_address=mailed_to)`): the
+proof is the address itself, so a link mailed to one never proves another. A code opens only the
+door, and the company, it was sent for.
+
 ## Design
 
 | Principle | How |
 |---|---|
 | Infra-agnostic | no env reading, no globals; host injects keys/secrets/limits |
 | Fail-loud | raises on missing backend / bad key / tamper — never fails open |
-| Deps-minimal | stdlib-only core; `cryptography` is an optional `[crypto]` extra |
+| Deps-minimal | every module imports with the stdlib alone; each package it can use is an extra |
 | Core signals, host decides | `GuardResult` verdict, not rendered text |
 | Constant-time | every secret comparison via `hmac.compare_digest` |
 

@@ -12,16 +12,23 @@ The groups:
 * **crypto** — ``Cipher`` (AES-256-GCM, ``ENC:v1:`` envelope) + ``derive_key``.
   Requires the optional ``cryptography`` backend: ``pip install "cogno-aegis[crypto]"``.
 * **hmac_auth** — ``hmac_sign``/``hmac_verify``/``compare_secret``/``generate_secret``
-  (stdlib only, constant-time): channel-neutral webhook & secret verification.
+  (stdlib only, constant-time): channel-neutral webhook & secret verification. A blank
+  secret (``is_blank_secret``) signs, verifies and matches nothing.
 * **input_guard** — ``InputGuard`` returning a structured ``GuardResult`` (size +
   optional crisis screen). Opt-in defaults live in ``cogno_aegis.safety``.
 * **recovery** — getting in without the usual key: a one-time code in a conversation, a
   password-reset link, the invite of a new company, the brake on guessing a password.
   Import it from ``cogno_aegis.recovery``.
+* **oauth** — a tenant's OAuth grant, not a login (vault, signed state, code exchange, scopes).
+  Import it from ``cogno_aegis.oauth``; the exchange needs the ``oauth`` extra.
+* **asgi** — guards in front of a route: for whoever holds a key, or for the one gateway
+  that holds a shared secret. Import it from ``cogno_aegis.asgi``; the second is also a
+  FastAPI dependency, with the ``fastapi`` extra.
+* **accounts** — login accounts (passwords, addresses nobody has proven yet, a store
+  protocol, one-time codes kept apart by door). Import it from ``cogno_aegis.accounts``.
 
-The first three are adapted from the parent cogno's ``core/{crypto,auth,input_guard}.py``. RBAC,
-credential storage and budget guards (CoreDB-coupled) are intentionally out of
-this slice.
+The first three are adapted from the parent cogno's ``core/{crypto,auth,input_guard}.py``.
+Durable stores, budget guards and what each role may do stay with the host.
 """
 
 from importlib.metadata import PackageNotFoundError
@@ -34,13 +41,21 @@ except PackageNotFoundError:  # source tree without an installed dist (e.g. vend
 
 
 from cogno_aegis.crypto import ENC_PREFIX, Cipher, derive_key
-from cogno_aegis.errors import AegisError, CryptoUnavailableError, DecryptionError
+from cogno_aegis.errors import (
+    AccountConflictError,
+    AegisError,
+    CryptoUnavailableError,
+    DecryptionError,
+    MissingExtraError,
+    OAuthExchangeError,
+)
 from cogno_aegis.hmac_auth import (
     SHA256_PREFIX,
     compare_secret,
     generate_secret,
     hmac_sign,
     hmac_verify,
+    is_blank_secret,
 )
 from cogno_aegis.input_guard import (
     DEFAULT_MAX_AUDIO_SECONDS,
@@ -58,6 +73,7 @@ __all__ = [
     "hmac_sign",
     "hmac_verify",
     "compare_secret",
+    "is_blank_secret",
     "generate_secret",
     "SHA256_PREFIX",
     # input_guard
@@ -70,4 +86,7 @@ __all__ = [
     "AegisError",
     "CryptoUnavailableError",
     "DecryptionError",
+    "AccountConflictError",
+    "MissingExtraError",
+    "OAuthExchangeError",
 ]

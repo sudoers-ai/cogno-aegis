@@ -30,6 +30,53 @@
     `company_domain_problem` (`not_a_domain`, `public_provider`), `email_domain`, `mask_email`,
     `name_for_mail`.
 - `LOGGING.md` lists the events of `recovery`, and a test keeps the list equal to the code.
+- `cogno_aegis.oauth`: a tenant's OAuth grant. `OAuthVault` (protocol) and `InMemoryOAuthVault`
+  keep the app credentials and the tokens, encrypted by the cipher they are given;
+  `sign_oauth_state` / `verify_oauth_state` are a signed, time-bound `state` that is good once and
+  only in the browser it was minted for (`UsedStates`, the protocol of the store a host keeps for
+  it, and `InMemoryUsedStates`);
+  `google_client_credentials`, `build_google_auth_url` and `exchange_google_code` are Google's
+  side of the flow (`httpx`, from the new `oauth` extra); `holds_scope`, `granted_scopes`,
+  `missing_scopes` and `feature_status` read a grant against scopes the host passes.
+- `cogno_aegis.asgi`: `InternalOnlyMiddleware` answers a set of paths, in whatever way they are
+  written, to the holder of a key, and the 404 of a path that is not there to everybody else;
+  `added_paths` are the paths a plugin mounted. A request that only looks local
+  (`is_internal_request`) needs the key too, unless `local_without_key` is the literal `True`. A path
+  that may lead somewhere else than it says (a `..`, a backslash, a NUL, or an escape that hides one)
+  is refused whatever it is for. The first 64 segments and 8192 characters of a path are compared, and
+  one that they do not tell from a guarded path is refused. No dependency.
+- `cogno_aegis.asgi.GatewayOnlyMiddleware` lets in only the gateway holding a shared secret. With no
+  secret the paths are not there (one 404 for every method and body), unless `open_without_secret`
+  is the literal `True`. `make_gateway_guard` is the same rule as a FastAPI dependency (new
+  `fastapi` extra).
+- `cogno_aegis.accounts`: login accounts. `hash_password` / `verify_password` (PBKDF2, and bcrypt
+  hashes from elsewhere with the new `bcrypt` extra) and `needs_rehash`, `Account`, `checked_login`
+  (the same work for every answer), the `AccountStore` protocol and `InMemoryAccountStore`. An
+  address somebody else typed is not proven until a password is set through what was mailed to it,
+  and the proof is that address (`confirmed_address`): until then the account opens nothing and does
+  not hold the address (`stored_address`, `read_address`). `ScopedCodeStore` keeps the one-time codes
+  of one door, and of one company, apart from every other's. No password is cut: one with a NUL in it
+  or longer than 4096 bytes is refused, and one longer than the 72 bytes bcrypt reads matches no
+  bcrypt hash.
+- `AccountConflictError` (a closed reason, never the address; also a `ValueError`).
+- `OAuthExchangeError` (a closed reason and the HTTP status, nothing of the request or the
+  answer) and `MissingExtraError` (which extra to install; also an `ImportError`).
+- `is_blank_secret`: is this no secret at all? Absent, empty, or nothing but whitespace, zero-width
+  characters and NULs. The route guards warn when they are built with one, and
+  `InternalOnlyMiddleware` also when `local_without_key` is on.
+
+### Breaking
+
+- **A blank secret signs nothing, verifies nothing and matches nothing.** Blank is empty, or nothing but
+  whitespace, zero-width characters and NULs (`is_blank_secret`).
+  - Accepted before, refused now: `hmac_verify` answered `True` to a signature made with the blank it was
+    given, and anybody can make one with the empty key (which a key of NULs is too, to HMAC);
+    `compare_secret` answered `True` to two equal blanks, `compare_secret("", "")` among them. Both
+    answer `False`. `hmac_sign` signed with a blank and now raises `ValueError`.
+  - Who is affected: only a deployment whose secret was left blank, or holds only whitespace or the
+    like. Every other secret signs, verifies and matches byte for byte as before.
+  - What to do: set the secret. An application that relied on an empty secret meaning "no check" now
+    gets a refusal, and has to make that decision itself, before it asks.
 
 ## 0.1.1 — 2026-11-11
 

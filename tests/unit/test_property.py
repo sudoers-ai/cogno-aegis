@@ -18,12 +18,14 @@ from cogno_aegis import (
     derive_key,
     hmac_sign,
     hmac_verify,
+    is_blank_secret,
 )
 
 # Exclude lone surrogates (category "Cs") so .encode("utf-8") never raises.
 text = st.text(st.characters(blacklist_categories=("Cs",)))
 nonempty_text = st.text(st.characters(blacklist_categories=("Cs",)), min_size=1)
-secrets_st = st.one_of(nonempty_text, st.binary(min_size=1))
+# A blank secret is none at all: it signs nothing (test_hmac_auth.py).
+secrets_st = st.one_of(nonempty_text, st.binary(min_size=1)).filter(lambda s: not is_blank_secret(s))
 
 
 # ── crypto ───────────────────────────────────────────────────────────────
@@ -73,4 +75,5 @@ def test_hmac_rejects_wrong_secret(secret, other, body):
 
 @given(a=st.binary(), b=st.binary())
 def test_compare_secret_matches_equality(a, b):
-    assert compare_secret(a, b) == (a == b)
+    assert compare_secret(a, b) is (a == b and not is_blank_secret(a))
+    assert compare_secret(a, a) is not is_blank_secret(a)

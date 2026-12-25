@@ -62,6 +62,17 @@ def verify_webhook(headers, body, *, secret, api_key):
     return not is_production
 ```
 
+**What a caller must not assume: that an empty secret means "no check".** A blank secret verifies
+nothing, whatever the signature, and matches nothing, another blank one included; `hmac_sign` raises
+`ValueError` for it, and so may code of yours that signs with a variable nobody set. If a deployment
+has no secret on purpose, decide that before you ask, as the last line of the example does. An
+environment variable that holds only spaces is not that case: `if secret` is true for it, and the
+delivery is then refused. `is_blank_secret(value)` says it at start-up, where it is easier to notice.
+
+Blank is empty, or nothing but whitespace (as `str.isspace` has it), characters that only format text
+(the zero-width space, a byte order mark, the soft hyphen) and NULs, in any mixture. `None` is blank to
+`is_blank_secret`, and to the other three an `AttributeError`, as any other thing that is not a string.
+
 > cogno-gateway already implements this per channel; aegis is the shared
 > cryptographic floor those verifiers can sit on (de-dup at your discretion).
 
@@ -248,19 +259,289 @@ looking the login up, and answer its `False` exactly like a wrong password. It c
 The events are in `LOGGING.md`; none carries a code, a token, an address
 or a person. Keep it so in the callbacks: an exception text of yours is never logged, only its class.
 
-## 5. Logging
+## 5. OAuth grants
 
-The library emits `key=value` lines: warnings (an input rejected; a crisis pattern matched,
-locale only, never the text; a limit of `recovery` reached, or a record of it that cannot be
-read) and, for the invites, what was done with one. It logs no keys, codes, tokens, secrets,
-signatures or plaintext.
-Configure level per package: `logging.getLogger("cogno_aegis").setLevel("INFO")`.
-See [../LOGGING.md](../LOGGING.md).
+`cogno_aegis.oauth` holds the whole of a consent except the two routes, which are yours.
 
-## 6. What aegis does NOT do (host / other libs)
+**It is a grant of access to a provider's account, not a login**: it never says who the person at the
+browser is, so do not open a session from it. No ID token is read, so there is no `nonce`, no
+verified e-mail and no hosted-domain (`hd`) check; and there is no PKCE, because the code is
+exchanged by a server that holds the client's secret.
 
-- **RBAC / permissions**, **credential storage**, **budget/cost guards**, **OAuth
-  flows** — CoreDB-coupled; out of this pure slice.
+**One OAuth client for several companies is weaker than one for each.** A code is good only with the
+client it was issued to, so with a client per company a stolen one opens nothing elsewhere. When the
+companies share a client, whoever gets hold of a code before it is exchanged (from a log, a browser's
+history, an analytics script on the callback page) can show it in the callback of *another* company,
+with a `state` of their own, and that company receives the grant. The `state` proves who began the flow
+that comes back, not whose code comes with it; PKCE would tie the two together, and it is not here. If
+you share one all the same: exchange the code as soon as it arrives, since it is good once; keep the
+query string of the callback out of logs, analytics and `Referer`; and let the callback redirect at once
+to a page without it.
+
+```python
+from cogno_aegis import generate_secret
+from cogno_aegis.oauth import (
+    build_google_auth_url, exchange_google_code, google_client_credentials,
+    sign_oauth_state, verify_oauth_state,
+)
+from cogno_aegis.errors import OAuthExchangeError
+
+async def connect(tenant_id):                         # behind your own admin guard
+    creds = await vault.get_credentials(tenant_id, "google")
+    browser = generate_secret()
+    set_cookie("oauth_browser", browser, httponly=True, secure=True, samesite="lax", max_age=300)
+    return build_google_auth_url(
+        creds.client_id, redirect_uri=CALLBACK, scopes=SCOPES,
+        state=sign_oauth_state("google", tenant_id, STATE_SECRET, browser=browser))
+
+async def callback(code, state):                      # public: the browser comes back here
+    who = await verify_oauth_state(
+        state, STATE_SECRET, provider="google", browser=read_cookie("oauth_browser"),
+        used=used_states, max_age=300)
+    if who is None or not code:
+        return reject()
+    provider, tenant_id = who
+    creds = await vault.get_credentials(tenant_id, provider)
+    try:
+        tokens = await exchange_google_code(
+            creds, code=code, redirect_uri=CALLBACK, requested_scopes=SCOPES)
+    except OAuthExchangeError as exc:                 # exc.reason, exc.status: safe to log
+        return reject()
+    await vault.set_tokens(tenant_id, provider, tokens)
+```
+
+- **The state belongs to one browser.** `browser` is a random value in a cookie, or the id of the
+  session the admin is logged in with; a state shown by any other browser is refused. The cookie is
+  `SameSite=Lax`: the provider sends the browser back from another site, and a `Strict` cookie would
+  not come with it.
+- **The state is good once, and you keep the list.** `used_states` implements `UsedStates`, one
+  method: `claim(key, ttl_seconds)` answers `True` the first time and `False` afterwards, atomically,
+  for every process that may answer the callback. In Redis it is
+  `bool(await redis.set(key, "1", nx=True, ex=ttl_seconds))`; in SQL, an `INSERT` into a table whose
+  key is unique, with the rows deleted once `ttl_seconds` have passed. Anything but `True`, a failure
+  included, refuses the callback. `InMemoryUsedStates` is for one process.
+- **The callback says whose it is.** A state minted for another `provider` is refused.
+- **Your scopes are arguments.** `requested_scopes` is what the consent URL asked for: a provider
+  that does not mention `scope` in its answer granted exactly that.
+- **The vault takes a cipher or an explicit `None`.** `InMemoryOAuthVault` is for development and
+  tests; a durable one implements `OAuthVault` and encrypts the same four fields (client secret,
+  access token, refresh token, scopes).
+- **Consent is granular.** `feature_status(tokens, features)` says, per feature, which scope is
+  missing. If a scope can also be held through a broader one, write the pair in `supersets`; if
+  your older grants never recorded their scopes, pass the list they were asked for as
+  `unrecorded`. Without either, only what was recorded counts.
+- `google_client_credentials(body)` reads the file Google lets an admin download and refuses with
+  one of two reasons (`CLIENT_JSON_MISSING`, `CLIENT_JSON_SERVICE_ACCOUNT`), for you to word.
+
+## 6. Routes only the operator should reach
+
+`InternalOnlyMiddleware` (any ASGI application; no dependency) keeps some paths for whoever holds a
+key, and answers the 404 of a path that is not there to everybody else.
+
+```python
+from cogno_aegis.asgi import InternalOnlyMiddleware, added_paths
+
+before = list(app.router.routes)
+instrument(app)                                       # your observability plugin
+app.add_middleware(
+    InternalOnlyMiddleware,
+    paths=added_paths(app, before),                   # or ["/metrics", "/debug/{name}"]
+    key=lambda: os.environ.get("OPERATOR_KEY"),       # read at each request; None = nobody gets in
+)
+```
+
+- A path is guarded with everything under it, for every method and for WebSockets, and however it was
+  written: the guard compares what the router and a file server under it would read. Route templates
+  are understood; `"/"` is everything.
+- **A path that may lead somewhere else is refused, whatever it is for**: one with a `..`, a backslash
+  or a NUL in it, or with an escape left after the server's decoding that hides one of them or an
+  absolute path (`%252e%252e`, `/%252Fetc`). When `/files` serves the folder `site`,
+  `/files/../site/report.txt` is `/files/report.txt`, and only the file server knows that name. Whoever
+  holds the key may still send one; a browser resolves the `..` itself and never does.
+- **A long path costs a bounded amount of work.** The first 64 segments of a path are compared, of its
+  first 8192 characters. When these say that it is no guarded path, it passes, however long it is; when
+  they do not (`/./././` and so on), it is refused like a guarded one. A `root_path` longer than that
+  closes the whole application.
+- **It compares names, not files.** A file server may give a guarded file another name: a link inside
+  the folder, `index.html` under the name of its folder, another case on a file system that ignores it.
+  You MUST guard the whole folder, or keep the file out of a folder that is served. And you MUST let
+  nobody write in a served folder who may not publish: **whoever can write there can publish**. A link
+  they put in it is an open name for a guarded file of the folder, and for any file the process can read
+  where the file server follows links out of it. The guard cannot see that.
+- **`root_path`**: list a path with the prefix or without it. The guard knows the prefix the server
+  gives and the application's own, so add it with `app.add_middleware`, or around the application
+  itself; a wrapper that does not show what it wraps (as `.app`) would hide the application's own. A
+  guard inside a mount takes the paths with the prefix of the mount (`/t/{tenant}/metrics`) or without
+  it. A parameter stands for any one segment, one of the prefix too, so under a `root_path` a list
+  that begins with one guards more: `/{tenant}/debug` is then `/debug` as well.
+- **A sub-application mounted with a `root_path` of its own is not covered by the parent's list**: with
+  `FastAPI(root_path="/sub/v2")` mounted at `/sub`, `/sub/v2/metrics` is its `/metrics`, and it passes
+  a parent that lists `/sub/metrics`, so you MUST guard the sub-application itself
+  (`sub.add_middleware`) or list its paths whole, as they are asked for (`/sub/v2/metrics`).
+- **A proxy that cuts the prefix** (`/served/open` leaves it as `/open`) needs a server that puts it
+  back. With `FastAPI(root_path="/served")` alone, the application says it is under a prefix that its
+  requests do not have, and an application mounted in it may then read a path from its beginning; the
+  guard covers that reading too, and refuses a few open paths. Where `/rooms/{room}/turn` is guarded,
+  the room `/rooms/turn` reads 404. Nothing guarded opens. Give the prefix to the server instead
+  (`uvicorn --root-path /served`, which writes it in the path as well), or let the proxy pass the path
+  on whole. Write it with no slash at the end.
+- A path that could not be guarded raises `ValueError` when it is given, and so do an empty list and,
+  in `added_paths`, a plugin that added nothing, a list that is not a copy, and a new route with no
+  path of its own (a router included whole, a host): list its paths yourself. Call it only when the
+  plugin is on.
+- If other middleware writes a header on every answer, add the guard before it, so that it runs
+  inside it and its 404 carries the same headers as any other.
+- `has_bearer_key(scope, key)` is the check on its own.
+- What is configured is logged as a warning when the guard is built: `internal_no_key` when the key is
+  missing or blank and so nobody gets in with it, `internal_open_to_local` when `local_without_key` is
+  on. A function that returns the key is asked at each request, so look at what it reads yourself.
+
+**Behind a reverse proxy or a tunnel** every request comes from this machine, and nothing in it has to
+say otherwise: a proxy adds `X-Forwarded-For` and passes on the visitor's `Host` only if it is
+configured to. So the guard takes nobody's address for a key. What such a deployment sets:
+
+- `key`, and the scraper sends it, from this machine as from any other;
+- `local_without_key` stays off. `local_without_key=True` lets in, with no key, a request with a
+  loopback peer, no header of a relay and a `Host` that names this machine
+  (`is_internal_request(scope)`). It is for a machine where nothing relays requests to the
+  application, a developer's for instance; behind a proxy or a tunnel it can open the paths to
+  everybody;
+- in the proxy, no route to these paths at all, when nobody outside should call them.
+
+## 7. Routes only your gateway should call
+
+A route that reads the caller's tenant or role from request headers is safe only while nobody but
+the gateway that authenticated the caller can reach it. `GatewayOnlyMiddleware` is that boundary: a
+secret the two of them share.
+
+```python
+from cogno_aegis.asgi import GatewayOnlyMiddleware
+
+app.add_middleware(
+    GatewayOnlyMiddleware,
+    paths=["/turn"],                                  # as in section 6
+    secret=os.environ.get("EDGE_SECRET"),
+    header="X-Edge-Key",                              # yours to name
+    open_without_secret=os.environ.get("DEV_OPEN") == "1",   # a real bool; anything else is closed
+)
+```
+
+| secret | `open_without_secret` | answer |
+|---|---|---|
+| set | (ignored) | 401 unless the header carries it |
+| only blanks | (ignored) | 401 to everybody, and a warning when the guard is built |
+| missing (`None` or empty) | anything but `True` | 404, and the route runs nothing |
+| missing | `True` | open: whoever reaches it is believed |
+
+The table is the state at the time the guard is built, and one log line says when it is closed, open
+or given a blank secret. Do not turn a blank secret into `None` before you pass it: with the switch
+on, that opens the route to everybody. The answer comes before the router: the same for every method
+and whatever was sent, so a closed route is a path that is not there. An OpenAPI schema would still
+name it: declare the route with `include_in_schema=False`.
+
+`make_gateway_guard(secret, header=…)` (extra: `fastapi`) is the same table as a dependency of one
+route, `dependencies=[Depends(guard)]`. A dependency runs after the router and after the body is
+parsed: the route does not run, but another method still reads 405 and a broken body 422. Use the
+middleware for a route that may be closed.
+
+### What a host MUST do when it adopts the guards
+
+- **The metrics and the conversation go through a middleware, in every process that serves them.** Where
+  the application has a `/metrics`, you MUST list it in `InternalOnlyMiddleware`; where it has a `/chat`
+  that believes the tenant or the role it is sent, you MUST list it in `GatewayOnlyMiddleware`. A path
+  that is in no list is open, and nothing says so: ask for each one without the key, in a test of yours.
+- **The local collector gets a key.** A scraper on the same machine is a caller like any other: you MUST
+  give it the key (`Authorization: Bearer <key>`) before the guard goes live, or it reads 404 from then
+  on. Do not turn `local_without_key` on for it.
+- **The gateway gets the secret first.** You MUST have it send the header before the guard goes live, or
+  every conversation reads 401.
+
+## 8. Login accounts
+
+`cogno_aegis.accounts` keeps who may log in. `InMemoryAccountStore` is for development and tests; a
+durable store implements `AccountStore`:
+
+- `stored_address(account)` goes in a **unique** column, and `read_address` reads it back. A proven
+  account holds the address itself (one in the whole deployment); an unproven one holds
+  `unproven:<company>:<address>` (one per company, in nobody's way).
+- `(tenant_id, identity_id)` is unique where there is an `identity_id`.
+- `change_password` compares and writes in one statement, so of two at once one lands: the account's
+  id, that it is active, its hash and, where there is a `confirmed_address`, its address. It is the
+  only write that proves an address.
+- `authenticate` is `checked_login(await self.get_by_email(email), password, iterations=…,
+  bcrypt_cost=…)`: a refusal then costs the same whether or not the address has an account, and
+  whatever its hash was made with. Both numbers are the highest you have stored: `iterations` what
+  your own hashes are made with (at least `MIN_ITERATIONS`), `bcrypt_cost` that of the hashes you
+  brought from elsewhere, or `None` when you hold none. While the `bcrypt` package is installed every
+  login pays for one, so take it to `None` when the last one is gone.
+- A password has 1 to 4096 bytes and no NUL, and none is ever cut: `hash_password` raises
+  `ValueError` for any other, so say so in the form. bcrypt reads 72 bytes: a longer password does not
+  match a bcrypt hash you brought, even if the other system made it from the first 72. Its owner sets
+  a new one.
+- After a login, `needs_rehash(account.password_hash, iterations=…)` says that a hash is an old one;
+  the password is at hand, so write a new one with `change_password(..., confirmed_address=None)`.
+
+**What proves an address is the address.** `create(..., confirmed_address=…)` takes the one a code
+you have just checked was mailed to, and refuses an account for any other. An administrator who types
+somebody else's address passes `None`. The invitation mail carries a link or a code, and the page
+behind it calls:
+
+```python
+await store.change_password(
+    link.account_id, hash_password(new_password), link.password_hash,
+    confirmed_address=link.address,      # where THIS link was mailed, read from the link
+)
+```
+
+Put the address in what you sign, or in the row of the code, when you mail it. Do not read it back
+from the account: an administrator may have written another one since, and the link says nothing about
+that one. `False` means nothing changed: the account is off, its password or its address is another
+one by now, or its address has a proven account. Mail to `account.email` as it is stored, never to
+the text somebody typed.
+
+**A code that leaves through a server a company runs does not confirm an address.** The company can
+read it, so it could "prove" the address of anybody. Mail the invitation and the sign-up code through
+the deployment's own server; what goes out through a company's own is never a `confirmed_address`.
+
+**A code opens one door.** Give each flow that sends one-time codes a view of its own, and each
+company its own view of a flow whose mail leaves through that company's server:
+
+```python
+sign_up = CodeService(ScopedCodeStore(kv, door="sign-up", tenant_id=None))     # may confirm
+notices = CodeService(ScopedCodeStore(kv, door="notices", tenant_id=company_id))   # never does
+```
+
+How long a code lives and how many times it may be tried are your code service's to set; the store
+keeps the counters apart as well.
+
+**Companies.** `get`, `list_accounts` and `delete` take the company and find nothing outside it, and
+a blank one finds nothing at all. `ANY_TENANT` is every company, written out: for the deployment's
+own administrator, or for an id that came out of a token you signed.
+
+**Your fields and roles.** Subclass `Account` for fields of your own and pass it as
+`InMemoryAccountStore(account_type=…)`. The library gives no role a meaning: `has_role(account,
+{"KEEPER"})` takes the set.
+
+## 9. Logging
+
+The library emits `key=value` lines: an input rejected, a crisis pattern matched (locale
+only, never the text), a limit of `recovery` reached or a record of it that cannot be read, what was
+done with an invite, a store of used OAuth states or a function that returns a key
+that failed, a gateway refused, a guard built closed, open or with a key that nobody holds, a
+password hash that cannot be checked. It logs no keys, codes, passwords, secrets, tokens,
+signatures or plaintext, and nothing a request carried. Configure level per package:
+`logging.getLogger("cogno_aegis").setLevel("INFO")`. See [../LOGGING.md](../LOGGING.md).
+
+## 10. What aegis does NOT do (host / other libs)
+
+- **RBAC / permissions** — the host's: aegis has no table of roles and does not say what one may do. It
+  answers whether an account's role is in a set you pass (`has_role`), and it raises a person you count
+  as a guest to the staff role you name, once a code proved the address (`make_role_elevation`).
+- **Durable stores** — aegis gives the protocols, and stores in memory for development and tests.
+  Only the short-lived records of `recovery` have one for production, `RedisKeyValueStore`, over your
+  client.
+- **Budget/cost guards** and **HTTP routes** — the host's. `cogno_aegis.asgi` decides who reaches a
+  route, and has none.
 - **Key management / rotation / KMS** — the host owns key lifecycle; aegis only
   uses the key you hand it.
 - **Policy** — fail-open vs fail-closed on a missing webhook secret, what to do on
