@@ -77,9 +77,10 @@ class RouteTable:
       the caller's own company, so the caller needs one, and the ENDPOINT keeps to it;
     * ``catalogue_reads`` — templates anybody signed in may ``GET``: what the build ships, with
       nothing of a company in it;
-    * ``body_scoped`` — templates that name the company in the body, open to somebody of that company.
-      The call must bring what the body names (:attr:`RouteCall.body_tenants`), and one that names
-      none is refused. A route that names it in its path AND in its body belongs here as well;
+    * ``body_scoped`` — templates that name the company in a JSON body, open to somebody of that
+      company. The call must bring what the body names (:attr:`RouteCall.body_tenants`), and one that
+      names none is refused. A route that names it in its path AND in its body belongs here as well.
+      EVERY route that reads a company in its body is written here: of any other, nobody looks;
     * ``query_scoped`` — templates that name it in the query, open to somebody of that company. A
       request that names none is refused;
     * ``open_reads`` — reads of a company that need no administrator of it, each by its whole template,

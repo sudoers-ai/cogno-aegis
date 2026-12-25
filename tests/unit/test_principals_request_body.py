@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from urllib.parse import parse_qs
 
 import pytest
 from fastapi import Depends, FastAPI, Request
@@ -239,8 +240,68 @@ async def test_a_body_somebody_read_before_is_an_unknown_one():
 
 
 async def test_the_companies_of_a_body():
-    assert await body_tenants(sent(b'{"firm": "acorn", "x": [{"firm": "birch"}], "firm": "cedar"}'),
-                              tenant_param="firm") == ("birch", "acorn", "cedar")
+    assert await body_tenants(sent(b'{"firm": "acorn", "x": [{"firm": "birch"}, {"y": {"firm": "cedar"}}]}'),
+                              tenant_param="firm") == ("birch", "cedar", "acorn")
+
+
+@pytest.mark.parametrize("body", [
+    b'{"tenant_id": "acorn", "tenant_id": "acorn"}', b'{"tenant_id": "birch", "tenant_id": "acorn"}',
+    b'{"tenant_id": "acorn", "ten\\u0061nt_id": "birch"}', b'{"tenant_id": "acorn", "x": 1, "x": 2}',
+    b'{"tenant_id": "acorn", "x": {"tenant_id": "acorn", "tenant_id": "acorn"}}',
+    b'{"tenant_id": "acorn", "x": [{"y": 1, "y": 1}]}'],
+    ids=["the same", "another", "written another way", "another name", "inside", "in a list"])
+async def test_a_name_that_is_there_twice_is_an_unknown_answer(body):
+    assert await body_tenants(sent(body)) is None
+
+
+@pytest.mark.parametrize("body", [
+    '{"tenant_id": "acorn"}'.encode("utf-16"), '{"tenant_id": "acorn"}'.encode("utf-16-le"),
+    '{"tenant_id": "acorn"}'.encode("utf-32"), '{"tenant_id": "acorn"}'.encode("utf-8-sig"),
+    '{"tenant_id": "acorn", "note": "\u00e9"}'.encode("latin-1"), b'\x00{"tenant_id": "acorn"}'],
+    ids=["utf-16", "utf-16-le", "utf-32", "a mark at the start", "latin-1", "a zero"])
+async def test_a_body_is_read_in_one_charset(body):
+    assert await body_tenants(sent(body)) is None
+
+
+# ── what it says it is ───────────────────────────────────────────────────────────────
+JSON = ["application/json", "Application/JSON", "application/json; charset=utf-8", "application/json;charset=UTF-8",
+        'application/json; charset="utf-8"', " application/json "]
+OTHER = ["application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "text/plain", "text/json", "",
+         "application/vnd.shop+json", "application/json, application/x-www-form-urlencoded", "application/jsonp",
+         "application/x-www-form-urlencoded; application/json", "application/json; charset=utf-7",
+         "application/json; charset=latin-1", "application/json; charset=utf-16", "application/json; charset=",
+         "application/json; charset=utf-8; charset=utf-7", "application/json; boundary=x", "application/json;", [],
+         ["application/json", "application/x-www-form-urlencoded"], ["application/x-www-form-urlencoded", "application/json"],
+         ["application/json", "application/json"]]
+
+
+@pytest.mark.parametrize("content_type", JSON)
+async def test_a_body_that_says_it_is_json(content_type):
+    assert await body_tenants(sent(named(), content_type=content_type)) == ("acorn",)
+
+
+@pytest.mark.parametrize("content_type", OTHER, ids=repr)
+async def test_a_body_that_says_anything_else_is_not_read(content_type):
+    sender = Sender([named()])
+    assert await body_tenants(Request(scope(CHECKOUT, content_type=content_type), sender.receive)) is None
+    assert sender.sent == 0
+
+
+def as_a_form(served):
+    """An endpoint that takes the body for a form, as ``Request.form()`` does."""
+    async def endpoint(request: Request):
+        served.append(parse_qs((await request.body()).decode())["tenant_id"][0])
+    return endpoint
+
+
+async def test_one_body_does_not_name_two_companies():
+    """JSON that names ``acorn``, and a form that names ``birch``, are the same bytes."""
+    body = b'{"tenant_id": "acorn", "note": "&tenant_id=birch&"}'
+    assert json.loads(body)["tenant_id"] == "acorn" and parse_qs(body.decode())["tenant_id"] == ["birch"]
+    for content_type in OTHER:
+        rig = Rig(as_a_form)
+        assert await rig.ask(Sender([body]), content_type=content_type) == (403, OUTSIDE)
+        assert rig.served == [] and [one.scope for one in rig.told] == ["tenant"]
 
 
 async def test_a_limit_is_told_by_its_name():

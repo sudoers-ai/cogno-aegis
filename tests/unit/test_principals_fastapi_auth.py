@@ -161,6 +161,7 @@ def test_the_body_names_the_callers_company_or_the_call_is_refused(read):
     assert ask('{"tenant_id": "acorn", "plan": 2}') == 200 and served == ["acorn"]
     assert ask('{"tenant_id": "acorn", "lines": [{"tenant_id": "acorn"}]}') == 200
     for body in ('{"tenant_id": "birch"}', '{"tenant_id": "birch", "tenant_id": "acorn"}',
+                 '{"tenant_id": "acorn", "tenant_id": "acorn"}', '{"tenant_id": "acorn", "plan": 1, "plan": 2}',
                  '{"tenant_id": "acorn", "tenant_id": "birch"}', '{"tenant_id": "acorn", "lines": [{"tenant_id": "birch"}]}',
                  '{"tenant_id": ""}', '{"tenant_id": null}', '{"tenant_id": ["acorn"]}', '{"tenant_id": 7}',
                  '{"Tenant_id": "acorn"}', '{"plan": {"tenant_id": "acorn"}}', "{}"):
