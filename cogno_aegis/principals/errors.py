@@ -23,7 +23,8 @@ class MissingPackageError(AegisError, ImportError):
 
 
 class NoCredentialError(AegisError, ValueError):
-    """A guard was asked for with nothing a caller could prove who it is with."""
+    """A guard was asked for with nothing a caller could prove who it is with, or a route with no
+    guard. It is for the application to stop on: nothing here serves such a route open."""
 
 
 class AccessRefused(AegisError):

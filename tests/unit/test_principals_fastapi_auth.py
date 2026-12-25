@@ -12,6 +12,7 @@ from cogno_aegis.principals import (
     ActiveLoginCheck,
     LoginRoles,
     MissingPackageError,
+    NoCredentialError,
     Principal,
     RouteTable,
     TokenRefused,
@@ -231,6 +232,21 @@ def test_what_the_guard_is_asked_about():
     bare = SimpleNamespace(method="GET", scope={}, path_params={}, query_params=SimpleNamespace(
         getlist=lambda name: []))
     assert route_call(bare).template == ""
+
+
+def test_no_guard_is_no_dependency_and_never_an_open_route():
+    for build in (lambda: make_access_dependency(None), lambda: require_tenant_admin(None, None),
+                  lambda: require_active_login(None, None, None)):
+        with pytest.raises(NoCredentialError) as caught:
+            build()
+        assert str(caught.value) == "there is no guard: these routes cannot be served without one"
+    shut = AccessGuard(roles=LoginRoles(admin="OWNER", platform=frozenset({"OPERATOR"})), closed=True,
+                       routes=RouteTable(catalogue_reads=frozenset({HOME})))
+    app = FastAPI()
+    app.add_api_route(HOME, lambda: "served", dependencies=[Depends(make_access_dependency(shut))])
+    client = TestClient(app)
+    for headers in ({}, {"Authorization": f"Bearer {KEY}"}, {"Authorization": "Bearer "}):
+        assert client.get(HOME, headers=headers).status_code == 401
 
 
 def test_without_the_package_it_says_so_when_it_is_built(monkeypatch):

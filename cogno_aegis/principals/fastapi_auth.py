@@ -19,7 +19,7 @@ import json
 from dataclasses import replace
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
-from cogno_aegis.principals.errors import AccessRefused, MissingPackageError
+from cogno_aegis.principals.errors import AccessRefused, MissingPackageError, NoCredentialError
 from cogno_aegis.principals.guard import AccessGuard, RouteCall
 from cogno_aegis.principals.login import ActiveLoginCheck
 from cogno_aegis.principals.tokens import LoginClaims, Principal
@@ -33,6 +33,11 @@ def _needs_fastapi() -> None:
         import fastapi  # noqa: F401
     except ImportError as exc:
         raise MissingPackageError("fastapi", "fastapi") from exc
+
+
+def _needs_a_guard(guard: Any) -> None:
+    if guard is None:
+        raise NoCredentialError("there is no guard: these routes cannot be served without one")
 
 
 def _answer(refused: AccessRefused) -> Exception:
@@ -74,8 +79,11 @@ async def body_tenants(request: Any, *, tenant_param: str = "tenant_id") -> Opti
 
 def make_access_dependency(guard: AccessGuard, *, tenant_param: str = "tenant_id") -> AccessDependency:
     """A dependency that returns the :class:`Principal` of the request, or answers ``401`` or
-    ``403``. The credential is the bearer token of the ``Authorization`` header."""
+    ``403``. The credential is the bearer token of the ``Authorization`` header. With ``None`` for a
+    guard there is no dependency (:class:`NoCredentialError`), here and below: an application that
+    has nothing to check with does not get to serve the routes open."""
     _needs_fastapi()
+    _needs_a_guard(guard)
     from fastapi import Depends, Request
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
     bearer = HTTPBearer(auto_error=False)
@@ -107,6 +115,7 @@ def require_tenant_admin(auth: AccessDependency, guard: AccessGuard, *,
     router whose reads carry the company's own content. A route with no company in its path is
     refused to whoever does not manage all of them."""
     _needs_fastapi()
+    _needs_a_guard(guard)
     from fastapi import Depends, Request
 
     async def _tenant_admin(request: Request,
@@ -129,6 +138,7 @@ def require_active_login(auth: AccessDependency, logins: ActiveLoginCheck,
     A principal with no login (:meth:`AccessGuard.is_login`) is let through. The order is on
     purpose: a call that is refused for its company or its role costs no read of the store."""
     _needs_fastapi()
+    _needs_a_guard(guard)
     from fastapi import Depends
 
     async def _active_login(principal: Principal = Depends(auth)) -> Principal:
