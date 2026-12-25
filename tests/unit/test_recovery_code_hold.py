@@ -497,6 +497,19 @@ async def test_the_hold_is_over_before_the_host_gives_anything(world):
     assert await world.start() is CodeOutcome.SENT                  # the person begins again
 
 
+async def test_a_store_that_cannot_take_a_hold_grants_nothing(world):
+    """As a Redis with no ``GETDEL``: the right code is spent, and nobody is let in."""
+    async def missing(key):
+        raise RuntimeError("unknown command")
+
+    world.kv.take = missing
+    await world.start()
+    code = world.code
+    with pytest.raises(RuntimeError):
+        await world.say(code)
+    assert await world.say(code) is CodeOutcome.WRONG and world.given == []
+
+
 async def test_an_answer_to_a_hold_that_another_one_replaced_is_granted_nothing(world):
     await world.start()
     first, code = await world.holds.get("acme", "v1"), world.code

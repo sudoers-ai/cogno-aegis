@@ -1,8 +1,9 @@
 # cogno-aegis
 
 **Pure security primitives for the Cogno stack** — authenticated encryption at
-rest, constant-time HMAC/secret verification, and a neutral input-size + crisis
-screen. Infra-agnostic, host-injected, **fail-loud**, deps-minimal.
+rest, constant-time HMAC/secret verification, a neutral input-size + crisis
+screen, and the flows that let somebody in without the usual key.
+Infra-agnostic, host-injected, **fail-loud**, deps-minimal.
 
 > _aegis_ (αἰγίς) — the shield. The pure, reusable security core extracted from the
 > parent Cogno SaaS (`core/{crypto,auth,input_guard}.py`). Logins, roles and budgets stay
@@ -26,11 +27,11 @@ read its key straight from environment variables. cogno-aegis inverts both:
 ## Install
 
 ```bash
-pip install cogno-aegis            # hmac + input-guard (stdlib only, zero deps)
+pip install cogno-aegis            # hmac + input-guard + recovery (stdlib only, zero deps)
 pip install "cogno-aegis[crypto]"  # + AES-256-GCM (pulls `cryptography`)
 ```
 
-## Three primitives
+## The primitives
 
 ### 1. `crypto` — encryption at rest (AES-256-GCM)
 
@@ -82,6 +83,69 @@ if not verdict:
 The engine is neutral — crisis patterns and messages are **opt-in data** in
 `cogno_aegis.safety` (a heuristic Layer-1 screen, **not** a clinical tool; localize
 before production). Bring your own `CrisisRule`s to extend or replace them.
+
+### 4. `recovery` — getting in without the usual key
+
+`cogno_aegis.recovery` holds four flows that let somebody in on the strength of a mailbox or an
+address: a one-time code, a password-reset link, the invite of a new company, and the brake on
+guessing a password. Standard library only; import it by its path.
+
+| Module | What it owns |
+|---|---|
+| `code_hold` | a conversation that waits for a code: one hold per person and company, tries counted per person, and codes per person, mailbox and company, in a time; and the staff role the proof is worth. An open hold keeps the address and the name until it ends |
+| `reset` | the one-use link that gives a login a new password; only digests are stored, and a link opens nothing once the login has another password or another address |
+| `invites` | the invite a new company starts from: its terms, reserve / spend / give back, the desk that issues it |
+| `login_guard` | failed passwords per account, spaced out instead of locked |
+| `stores` | the key/value store with a TTL behind the first two: Redis (your client) or, built by name, process memory |
+| `addresses` | what an e-mail domain proves (only one the company declared), and how an address or a name may be shown |
+
+```python
+import asyncio
+from dataclasses import replace
+from cogno_aegis.recovery import PasswordResets, ProcessMemoryStore, ResetAccount
+
+logins = {"login-1": ResetAccount("login-1", "ana@example.com", "salt$old", proven=True)}   # yours
+outbox = []
+
+async def send(email, subject, body):        # yours; True: the transport accepted the message
+    outbox.append(body)
+    return True
+
+links = PasswordResets(
+    ProcessMemoryStore(),                    # RedisKeyValueStore(client, prefix="...") in production
+    ttl_seconds=1200, mark_context=b"my-panel:",
+    page=lambda: "https://panel.example.com/new-password", sender=lambda: send,
+    reset_mail=lambda language, link: ("New password", link),
+    invited_mail=lambda language, link, company: (f"{company} invited you", link),
+    name_form=lambda name: name[:80])
+
+async def current(account_id):               # None for a login that is gone or disabled
+    return logins.get(account_id)
+
+async def change(account_id, expected_hash, address):    # one UPDATE ... WHERE hash = and email =
+    login = logins[account_id]
+    if (login.password_hash, login.email) != (expected_hash, address):
+        return False
+    logins[account_id] = replace(login, password_hash="salt$new")
+    return True
+
+async def main():
+    await links.mail(logins["login-1"], "en")
+    token = outbox[0].split("#t=")[1]
+    print(await links.confirm(token, current=current, change=change))   # login-1
+    print(await links.confirm(token, current=current, change=change))   # None
+
+asyncio.run(main())
+```
+
+Rules answer codes, never sentences: the words are yours. What is unsafe is off, and is armed only by
+a named option set to `True` (`shared_codes`, `unlimited_tries`, `shared_between_companies`,
+`trust_store_ttl`, `allow_http`, `allow_missing_email`, `blank_is_guest`).
+
+Three things a host has to know before it uses this, all in
+[docs/HOST_INTEGRATION.md](docs/HOST_INTEGRATION.md#4-recovery-codes-reset-links-invites-and-the-login-brake):
+call `address_changed` whenever the address of a login changes, watch the count of codes of a company,
+and have Redis 6.2 or later.
 
 ## Design
 

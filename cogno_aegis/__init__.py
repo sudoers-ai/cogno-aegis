@@ -7,7 +7,7 @@ Everything is host-injected (keys, secrets, limits, crisis data) — the library
 reads no environment, holds no global state, and **fails loud** (a security
 primitive must never fail open).
 
-Three groups:
+The groups:
 
 * **crypto** — ``Cipher`` (AES-256-GCM, ``ENC:v1:`` envelope) + ``derive_key``.
   Requires the optional ``cryptography`` backend: ``pip install "cogno-aegis[crypto]"``.
@@ -15,8 +15,11 @@ Three groups:
   (stdlib only, constant-time): channel-neutral webhook & secret verification.
 * **input_guard** — ``InputGuard`` returning a structured ``GuardResult`` (size +
   optional crisis screen). Opt-in defaults live in ``cogno_aegis.safety``.
+* **recovery** — getting in without the usual key: a one-time code in a conversation, a
+  password-reset link, the invite of a new company, the brake on guessing a password.
+  Import it from ``cogno_aegis.recovery``.
 
-Adapted from the parent cogno's ``core/{crypto,auth,input_guard}.py``. RBAC,
+The first three are adapted from the parent cogno's ``core/{crypto,auth,input_guard}.py``. RBAC,
 credential storage and budget guards (CoreDB-coupled) are intentionally out of
 this slice.
 """

@@ -105,14 +105,159 @@ subtle/indirect language by design) and `DEFAULT_CRISIS_MESSAGES` are Brazil/US
 samples. **Review, localize, and pair them with a real human-escalation path**
 before production. Subtle cases should be caught by a downstream NER/LLM layer.
 
-## 4. Logging
+## 4. Recovery: codes, reset links, invites and the login brake
 
-The library emits `key=value` warnings only (input rejections / crisis matches,
-locale only — never the text). It logs no keys, secrets, signatures or plaintext.
+`cogno_aegis.recovery` decides; the host keeps the logins, sends the mail and writes the words.
+
+### The store
+
+`RedisKeyValueStore(client, prefix="...")` takes a `redis.asyncio` client made with
+`decode_responses=True`. Give each use its own prefix. `ProcessMemoryStore()` is for tests and for a
+single process: with two workers a code sent by one is unknown to the other, and wrong tries are
+counted per worker.
+
+**Redis 6.2 or later is required**, with a client that has `getdel`: a hold is taken with `GETDEL`, so
+that of right answers in flight together one is granted. On an older server the right code is compared
+and spent, and then taking the hold raises: the person is given nothing, and so is everybody after
+them. It fails closed, and to the people it looks like a code that is never right. Ask once when the
+process starts, and do not start without it:
+
+```python
+await RedisKeyValueStore(redis, prefix="hold:").take("start-check")     # raises where GETDEL is missing
+```
+
+A store of your own implements the eight calls of `KeyValueStore`, `add`, `take`, `incr` and `decr` in
+one step each.
+
+### A code in a conversation
+
+```python
+rules = CodeHoldRules(scope=my_scope, max_tries=5, max_codes=3, resend_words={"resend"})
+holds = CodeHoldStore(RedisKeyValueStore(redis, prefix="hold:"), ttl_seconds=900)
+
+hold = await holds.get(tenant_id, person_id)           # for every message, before anything else
+if hold is not None:
+    outcome = await answer_code_hold(hold, text, store=holds, codes=codes, rules=rules,
+                                     on_verified=raise_role)
+    return my_words[outcome]
+if role == "VISITOR" and asks_for_access(text) and company_domain_matches(person_email, own_domains):
+    outcome = await start_code_hold(holds, codes, rules, tenant_id=tenant_id,
+                                    identity_id=person_id, email=person_email)
+    if outcome in (CodeOutcome.SENT, CodeOutcome.NOT_SENT):
+        return my_words[outcome]                       # only SENT waits for a code
+    # any other: no hold was opened, and this is an ordinary message
+```
+
+- **A code is offered to a visitor who asks for it.** Whoever already has the role is asked for
+  nothing: without the first condition every message of an employee with no open hold sends a code.
+- `own_domains` are the domains the company DECLARED. With none declared nobody is from the company
+  by domain. Ask `company_domain_problem(domain)` when one is declared (`not_a_domain`,
+  `public_provider`), and make the company prove it: the list of consumer providers is short and only
+  refuses. Never take the domain of the company's own mailbox for one.
+- `codes` is your one-time-code service (`send(email)`, `verify(email, code)`). It compares in
+  constant time and spends the code it accepts.
+- **`send` answers `True` only when the mail transport ACCEPTED the message for that address.** Look at
+  what your transport says of the recipient and return that: a service that answers `True` because
+  nothing was raised tells the person «sent» about a code that never went. Anything but `True` is
+  `NOT_SENT`, and an exception is raised again. Either way the hold that was beginning is closed, the
+  person has lost none of their codes and may ask again at once; the counts of the mailbox and of the
+  company keep the attempt, because an exception does not say whether the message had left.
+- `my_scope(codes, purpose)` answers the same service over keys of its own for `purpose`. A service
+  that cannot be narrowed raises `CodesNotScopedError`: a code sent for another door would open this
+  one.
+- `on_verified` answers `True` only when the person now has the access. `make_role_elevation` builds
+  one. The hold is over before it is called, so of right answers in flight together one is granted, and
+  when it raises the person begins again.
+- **`LOCKED` is a state, and the sentence is yours.** The person has had their tries. Until the count
+  ends no code opens a hold of theirs, the right one included, none is sent and no hold is begun: say
+  that they may try again later, and not whether the code was right. `NO_MORE_CODES` says that no code
+  goes out for now; where a hold is open, the last one that did still works. A person refused by the
+  count of the mailbox or of the company has lost none of their own. The log names the count that
+  refused.
+- An open hold has the e-mail address and the name in it until it ends. Counts keep digests and ids.
+
+#### How likely a guess is
+
+A six-digit code is one in a million at each try. With `max_tries=5`,
+`max_codes=3` and a hold of 900 seconds, for somebody who writes without a pause:
+
+| Who tries | `count_seconds` | in an hour | in a day | chance in a day |
+|---|---|---|---|---|
+| one person | 3600, the default | 5 | 120 | 0.012% |
+| one person | 900 | 20 | 480 | 0.048% |
+| many people, one mailbox | 3600 | 25 | 600 | 0.06% |
+| many people, one company | 3600 | 100 | 2,400 | 0.24% |
+
+The last two lines come from `max_codes_per_mailbox=5` and `max_codes_per_company=20`: who has no code
+has nothing to try, so the codes of an hour times five are its guesses. A higher number raises that
+line in proportion: keep that number near what the company really needs, or put a limit of your own
+before `answer_code_hold`. Every count is of one deployment and needs one store: with
+`ProcessMemoryStore` in two workers each number doubles.
+
+#### What a stranger can use up
+
+The same ceilings that keep a guess unlikely can be filled by people who guess nothing. Whoever can
+name a mailbox can use up its codes for an hour. And whoever can write an address in a domain of the
+company can use up the company's: with `max_codes=3` and the default of 20, **seven strangers take
+every code of the hour, and whoever of the company's people comes after them receives none until it
+ends**. They are answered `NO_MORE_CODES`, it costs them none of their own codes, and nobody gets in:
+it is a lock-out, not an opening. The default stays on that side on purpose. What to do about it:
+
+- **Alarm on `event=code_hold_no_more_codes` with `limit=company`.** Either the company is bringing in
+  many people today, or somebody is using up its codes; `tenant` says which company.
+- **An administrator raises the number by hand**, once they know which of the two it is, by building
+  the rules of that company with a larger `max_codes_per_company`, and puts it back afterwards. Nothing
+  here raises it by itself, and the guesses of the table grow with it.
+- **Do not make a code the only way in.** Let an administrator give the role directly.
+
+### A reset link
+
+Answer a request the same way for every address, before looking it up, and call
+`PasswordResets.mail` after the answer has gone; otherwise the answer, or its time, says who has a
+login. In the page, read the token from the fragment and send it in the body. `confirm` is the one way
+to use a link and needs two calls of yours: `current(account_id)`, the `ResetAccount` as it is stored
+now, `None` for a login that is not active, and `change(account_id, expected_hash, address)`, ONE
+statement that writes only while the login still has that hash AND that address
+(`UPDATE ... WHERE id = ... AND password_hash = ... AND email = ...`). `address` is where the link was
+sent: it has just been proven, and nothing else has.
+
+**You MUST call `address_changed(account_id)` on every change of a login's address**, in the same act as
+the write and whoever makes it: the person, an administrator, an import, a script. A link is tied to
+the address it was sent to, so it opens nothing while the login has another one, called or not. But
+without the call a link sent to the old address **comes alive again when the address is changed back**
+before the link ends, for whoever reads that mailbox or kept that mail. The library does not see your
+table and cannot notice by itself. The call ends every link the login was sent until then.
+
+`read(token)` answers only the id of the login a live link is for, to show a page with. It proves
+nothing: never change a password on the strength of it.
+
+### An invite
+
+`take_invite` reserves, then create the company, then `store.spend(invite, tenant_id,
+now)`; on any failure `store.release(invite)`. A persistent `InviteStore` makes each change of state
+one conditional write (`UPDATE ... WHERE state = ... RETURNING ...`): that write is what makes one
+invite open one company. Check who may issue one before calling `InviteDesk`.
+
+### The login brake
+
+Key `LoginFailureGuard` by a digest of the folded address, ask `admit` before
+looking the login up, and answer its `False` exactly like a wrong password. It counts per process.
+
+### What is logged
+
+The events are in `LOGGING.md`; none carries a code, a token, an address
+or a person. Keep it so in the callbacks: an exception text of yours is never logged, only its class.
+
+## 5. Logging
+
+The library emits `key=value` lines: warnings (an input rejected; a crisis pattern matched,
+locale only, never the text; a limit of `recovery` reached, or a record of it that cannot be
+read) and, for the invites, what was done with one. It logs no keys, codes, tokens, secrets,
+signatures or plaintext.
 Configure level per package: `logging.getLogger("cogno_aegis").setLevel("INFO")`.
 See [../LOGGING.md](../LOGGING.md).
 
-## 5. What aegis does NOT do (host / other libs)
+## 6. What aegis does NOT do (host / other libs)
 
 - **RBAC / permissions**, **credential storage**, **budget/cost guards**, **OAuth
   flows** — CoreDB-coupled; out of this pure slice.
