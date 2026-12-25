@@ -243,7 +243,7 @@ class CodeHoldStore:
             mailbox = local.partition("+")[0] + at + domain
             return hashlib.sha256(mailbox.encode("utf-8", "surrogatepass")).hexdigest()
         if whose == "company":
-            return quote(hold.tenant_id, safe="")
+            return hold.tenant_id
         return self._key(hold.tenant_id, hold.identity_id)
 
     async def count(self, what: str, hold: CodeHold, whose: str, most: int, seconds: int) -> bool:

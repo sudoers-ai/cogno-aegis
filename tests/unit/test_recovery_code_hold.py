@@ -545,6 +545,30 @@ async def test_a_hold_is_of_one_company(world):
     assert await world.holds.get("acme", "v1") is not None
 
 
+async def test_a_company_and_a_person_are_never_read_as_another_pair(world):
+    """Two pairs that make one text when they are joined: each has its hold and its tries."""
+    world.rules = replace(world.rules, max_codes_per_mailbox=9)
+    pairs = [("acme:x", "1"), ("acme", "x:1")]
+    for tenant, who in pairs:
+        assert await world.start(tenant, who) is CodeOutcome.SENT
+        for _ in range(3):
+            assert await world.say("000000", tenant, who) is CodeOutcome.WRONG
+    for tenant, who in pairs:
+        assert (await world.holds.get(tenant, who)).tenant_id == tenant
+        assert await world.say("000000", tenant, who) is CodeOutcome.LOCKED
+
+
+async def test_a_count_lasts_so_many_seconds_from_its_first_whatever_comes_later():
+    world = World(count_seconds=1000, max_tries=9)
+    await world.start()
+    world.clock.now += 550
+    assert await world.say("resend") is CodeOutcome.SENT
+    world.clock.now += 449.5
+    assert await world.start() is CodeOutcome.NO_MORE_CODES
+    world.clock.now += 0.5
+    assert await world.start() is CodeOutcome.SENT
+
+
 async def test_one_hold_for_every_company_only_by_name():
     world = World()
     for truthy in (1, "yes"):

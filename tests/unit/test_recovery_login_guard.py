@@ -42,6 +42,19 @@ async def test_attempts_together_stand_in_one_line_and_a_full_line_refuses():
     assert await door.fail(2) == [True, False] and door.waits[-1] == 4.75
 
 
+async def test_attempts_in_flight_together_each_take_their_own_place():
+    """The place is taken before the wait: whoever arrives meanwhile stands behind it."""
+    door, real = Door(), asyncio.sleep
+
+    async def sleep(seconds):
+        door.waits.append(seconds)
+        await real(0)
+
+    door.guard._sleep = sleep
+    got = await asyncio.gather(*(door.guard.admit("ana") for _ in range(12)))
+    assert door.waits == [0.25, 0.75, 1.75, 3.75] and got == [True] * 7 + [False] * 5
+
+
 async def test_a_refused_attempt_takes_no_place():
     door = Door()
     await door.fail(100)
