@@ -38,6 +38,11 @@
   `google_client_credentials`, `build_google_auth_url` and `exchange_google_code` are Google's
   side of the flow (`httpx`, from the new `oauth` extra); `holds_scope`, `granted_scopes`,
   `missing_scopes` and `feature_status` read a grant against scopes the host passes.
+- `cogno_aegis.asgi`: `InternalOnlyMiddleware` answers a set of paths, in whatever way they are
+  written, to the holder of a key, and the 404 of a path that is not there to everybody else;
+  `added_paths` are the paths a plugin mounted. A request that only looks local
+  (`is_internal_request`) needs the key too, unless `local_without_key` is the literal `True`. No
+  dependency.
 - `OAuthExchangeError` (a closed reason and the HTTP status, nothing of the request or the
   answer) and `MissingExtraError` (which extra to install; also an `ImportError`).
 

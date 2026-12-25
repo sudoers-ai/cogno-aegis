@@ -16,7 +16,7 @@ This library follows the Cogno house rule: **libraries emit, the host configures
 - **WARNING** — a guard tripped (input rejected for length/audio duration, a crisis
   pattern matched, a one-time code asked for after the last try); or a recovery flow
   met a record or a callback that failed; or the store of used OAuth
-  states failed.
+  states failed, or a guard could not read its own key.
 - **INFO** — `recovery.invites` only: an invite was issued, sent again or cancelled.
 - **DEBUG** — none.
 
@@ -30,6 +30,9 @@ signatures, plaintext, or the user input they screen.
 - `cogno_aegis.oauth` — WARNING `event=oauth_state_unclaimed` (with `error`, the class of the
   failure: the store of used states raised, and the callback was refused). Never a state, a token
   or what a browser holds.
+- `cogno_aegis.asgi` — WARNING `event=internal_key_unreadable` (with `error`, the class of the
+  failure: the function that returns the key raised, and the request was refused). Never a header,
+  a path or an address.
 - `cogno_aegis.crypto` / `cogno_aegis.hmac_auth` — nothing.
 - `cogno_aegis.recovery.code_hold` — WARNING `event=code_hold_locked` (with `tenant`),
   `event=code_hold_no_more_codes` (with `tenant` and, in `limit`, whose count refused the code:

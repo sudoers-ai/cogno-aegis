@@ -1,0 +1,309 @@
+"""
+cogno_aegis.asgi — guards in front of a route of an ASGI application.
+
+* :class:`InternalOnlyMiddleware` keeps a set of paths (a metrics endpoint, a debug page) for
+  whoever holds a key. Everybody else reads the 404 of a path that is not there.
+
+**Nothing in a request proves that it started on this machine.** A reverse proxy or a tunnel on
+the same machine opens a local connection for every visitor. It adds a header that says so only if
+it was told to, and the ``Host`` it passes on is the visitor's to choose, or a local name of its
+own. So a caller on this machine sends ``Authorization: Bearer <key>`` like any other, and with no
+key configured nobody gets in. The one door with no key is ``local_without_key=True``, for a host
+that knows nothing on its machine relays requests; :func:`is_internal_request` is what it looks at.
+
+**A path is compared as the application behind reads it:** with its ``root_path`` and without it,
+and in every spelling that its router, or a file server mounted on it, takes for the same path. The
+middleware answers before the router is asked, so a refusal is the same for every method and body.
+
+The key is the host's: this module reads no environment, and it never logs a header, a path or an
+address.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import logging
+import posixpath
+import re
+from typing import Any, Callable, Iterable, List, Optional, Sequence, Tuple, Union
+
+from cogno_aegis.hmac_auth import compare_secret
+
+logger = logging.getLogger(__name__)
+
+Secret = Union[str, bytes, None]
+#: A key, or a function that returns it, called at each request so that a rotated key counts at once.
+KeySource = Union[Secret, Callable[[], Secret]]
+
+#: Any of these means somebody relayed the request. None of them means nothing: a proxy adds what
+#: it was configured to add.
+FORWARDED_HEADERS = frozenset({
+    b"forwarded", b"x-forwarded-for", b"x-forwarded-host", b"x-forwarded-proto",
+    b"x-forwarded-port", b"x-forwarded-server", b"x-real-ip", b"via", b"cf-connecting-ip",
+    b"true-client-ip", b"x-original-host", b"x-original-forwarded-for"})
+
+#: A ``Host`` header: a bracketed address or a name, then an optional port. Nothing after it.
+_HOST = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[^\[\]:/@?#\\\s]+)(?::[0-9]*)?")
+#: A path parameter that may hold a ``/``: ``path``, and any convertor this module does not know.
+_SPANNING = re.compile(r"\{[^}]*:(?!(?:str|int|float|uuid)\})")
+#: How many wrappers around an application are looked through for its own ``root_path``.
+_MAX_WRAPPERS = 32
+
+
+def _is_loopback(host: Any) -> bool:
+    if not isinstance(host, str):
+        return False
+    name = host.strip().strip("[]").rstrip(".").lower()
+    if name == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
+
+
+def _same(presented: str, secret: Union[str, bytes]) -> bool:
+    """Constant-time equality in which a value that has no bytes matches nothing."""
+    try:
+        return compare_secret(presented, secret) is True
+    except UnicodeError:
+        return False
+
+
+# ── the paths ────────────────────────────────────────────────────────────────────────
+#: The segments a path must begin with; ``None`` is any one segment.
+_Pattern = Tuple[Optional[str], ...]
+
+
+def _pattern(path: Any) -> _Pattern:
+    """A path, or a route template, as a :data:`_Pattern`: ``{name}`` stands for one segment and
+    ``{rest:path}`` for whatever follows. Where a template is ambiguous the pattern covers more,
+    never less."""
+    if not isinstance(path, str) or not path.startswith("/"):
+        raise ValueError("a guarded path must be a string that starts with '/'")
+    out: List[Optional[str]] = []
+    for part in path.rstrip("/").split("/"):
+        if _SPANNING.search(part):
+            if not part.startswith("{"):
+                raise ValueError("a path parameter that spans segments must start its own")
+            break
+        out.append(None if "{" in part else part)
+    return tuple(out)
+
+
+def _roots(app: Any, scope: Any) -> List[str]:
+    """Every ``root_path`` the router may take off a path: the one the server gave, and the
+    application's own, which it puts in the scope only after a guard around it has run. One that
+    ends in a slash is here with it and without it."""
+    found = [scope.get("root_path")]
+    for _ in range(_MAX_WRAPPERS):
+        if app is None:
+            break
+        found.append(getattr(app, "root_path", None))
+        app = getattr(app, "app", None)
+    given = [root for root in found if isinstance(root, str) and root]
+    return given + [root.rstrip("/") for root in given if root.endswith("/")]
+
+
+def _without(path: str, root: str) -> str:
+    """What a router compares: the path after ``root``, or the whole of one not under it."""
+    return path[len(root):] if path == root or path.startswith(root + "/") else path
+
+
+def _spellings(paths: Iterable[str]) -> List[List[str]]:
+    """The segments of each path, as it is and as the router or a file server may take it: with no
+    line break or slash at its end, no empty segment and no ``.`` or ``..``."""
+    given = set(paths)
+    plain = {posixpath.normpath("/" + path.rstrip("/\n").lstrip("/")) for path in given if path}
+    return [path.split("/") for path in given | plain]
+
+
+def _under(pattern: _Pattern, spellings: Sequence[Sequence[str]]) -> bool:
+    return any(len(parts) >= len(pattern)
+               and all(part if want is None else want == part for want, part in zip(pattern, parts))
+               for parts in spellings)
+
+
+def _under_past_mounts(pattern: _Pattern, spellings: Sequence[Sequence[str]]) -> bool:
+    """:func:`_under` where an application that is mounted may read the path from its beginning,
+    the prefix it is mounted on included: the pattern is cut wherever a prefix may end, and the
+    path has to be under every piece. It covers more than one application does, never less."""
+    segments, reached = pattern[1:], {0}
+    for end in range(1, len(pattern)):
+        if any(_under(("", *segments[start:end]), spellings) for start in reached):
+            reached.add(end)
+    return len(segments) in reached
+
+
+# ── a guard in front of the router ───────────────────────────────────────────────────
+#: The status, the headers and the body of a refusal.
+_Answer = Tuple[int, List[Tuple[bytes, bytes]], bytes]
+
+
+def _answer(status: int, detail: str, *headers: Tuple[bytes, bytes]) -> _Answer:
+    body = json.dumps({"detail": detail}, ensure_ascii=False, separators=(",", ":")).encode()
+    return status, [(b"content-length", str(len(body)).encode()),
+                    (b"content-type", b"application/json"), *headers], body
+
+
+_NOT_FOUND = _answer(404, "Not Found")
+
+
+class _PathGuard:
+    """Asks :meth:`_refusal` about every request for ``paths``, each one and everything under it,
+    before the application sees it. Every other path passes untouched."""
+
+    def __init__(self, app: Any, paths: Iterable[str]) -> None:
+        if isinstance(paths, (str, bytes)):
+            raise TypeError("paths must be a list of paths, not one string")
+        self.app = app
+        self._paths = tuple(_pattern(path) for path in paths)
+        if not self._paths:
+            raise ValueError("paths is empty: there would be nothing to guard")
+
+    def _refusal(self, scope: Any) -> Optional[_Answer]:
+        raise NotImplementedError
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        asked = scope["type"] in ("http", "websocket") and self._covers(scope)
+        refused = self._refusal(scope) if asked else None
+        if refused is None:
+            await self.app(scope, receive, send)
+        elif scope["type"] == "websocket":                   # as for a path that is not there
+            await send({"type": "websocket.close", "code": 1000, "reason": ""})
+        else:
+            status, headers, body = refused
+            await send({"type": "http.response.start", "status": status, "headers": list(headers)})
+            await send({"type": "http.response.body", "body": body})
+
+    def _covers(self, scope: Any) -> bool:
+        path = scope.get("path")
+        if not isinstance(path, str) or (path and not path.startswith("/")):
+            return True                                      # not a path anybody can compare
+        roots = _roots(self.app, scope)
+        seen = {_without(path, root) for root in roots} or {path}
+        under = _under
+        if (roots and path in seen) or path.rstrip("/").endswith("\n"):
+            # What a mount takes off a path is not at the start of one like these.
+            seen.add(path)
+            under = _under_past_mounts
+        spellings = _spellings(seen)
+        return any(under(pattern, spellings) for pattern in self._listed(roots))
+
+    def _listed(self, roots: Iterable[str]) -> Iterable[_Pattern]:
+        """The guarded paths, and without the ``root_path`` those that were listed with it."""
+        yield from self._paths
+        for prefix in {tuple(root.split("/")) for root in roots}:
+            for pattern in self._paths:
+                if pattern[:len(prefix)] == prefix:
+                    yield ("", *pattern[len(prefix):])
+
+
+# ── the key, or this machine ─────────────────────────────────────────────────────────
+def is_internal_request(scope: Any) -> bool:
+    """Does this request LOOK like one that started on this machine? The peer is loopback, it has
+    no header of :data:`FORWARDED_HEADERS`, and its ``Host`` names this machine. One with no peer,
+    with two ``Host`` headers or with a header that cannot be read does not.
+
+    **It is no proof.** Behind a reverse proxy or a tunnel on this machine that adds no header, the
+    request of any visitor can look the same. Let nobody in for this alone unless nothing on the
+    machine relays requests to the application."""
+    try:
+        client = scope.get("client")
+        if not client or not _is_loopback(client[0]):
+            return False
+        headers = [(bytes(name).lower(), bytes(value)) for name, value in scope.get("headers") or ()]
+    except Exception:  # noqa: BLE001 — a scope nobody can read is not from here
+        return False
+    if any(name in FORWARDED_HEADERS for name, _ in headers):
+        return False
+    hosts = [value.decode("latin-1").strip() for name, value in headers if name == b"host"]
+    named = _HOST.fullmatch(hosts[0]) if len(hosts) == 1 else None
+    return named is not None and _is_loopback(named.group(1))
+
+
+def has_bearer_key(scope: Any, key: Secret) -> bool:
+    """Does the request carry ``key`` as its bearer token? Compared in constant time. A blank key
+    is no key: nothing matches it."""
+    if not isinstance(key, (str, bytes)) or not key.strip():
+        return False
+    expected = key.strip()
+    try:
+        for name, value in scope.get("headers") or ():
+            if bytes(name).lower() == b"authorization":
+                scheme, _, token = bytes(value).decode("latin-1").partition(" ")
+                if scheme.lower() == "bearer" and _same(token.strip(), expected):
+                    return True
+    except Exception:  # noqa: BLE001 — a header nobody can read carries no key
+        return False
+    return False
+
+
+class InternalOnlyMiddleware(_PathGuard):
+    """404 on ``paths``, each one and everything under it, unless the request carries ``key``
+    (:func:`has_bearer_key`). Every other path passes untouched.
+
+    ``paths`` are paths or route templates, with the application's ``root_path`` or without it;
+    ``"/"`` is the whole application. One that could not be guarded, and an empty list, raise
+    ``ValueError`` here instead of being left out.
+
+    ``key`` is a string, a function that returns one (called at each request), or ``None``. With
+    ``None`` or a blank one nobody holds it, and the paths are closed to everybody. A function that
+    fails opens nothing: the request is refused and the class of the failure logged.
+
+    ``local_without_key`` also lets in, with no key, a request that looks local
+    (:func:`is_internal_request`). **It is unsafe wherever a reverse proxy or a tunnel on this
+    machine reaches the application**, because the request of a stranger can look local there. Only
+    the literal ``True`` turns it on."""
+
+    def __init__(self, app: Any, *, paths: Iterable[str], key: KeySource = None,
+                 local_without_key: bool = False) -> None:
+        super().__init__(app, paths)
+        if key is not None and not isinstance(key, (str, bytes)) and not callable(key):
+            raise TypeError("key must be a string, a function that returns one, or None")
+        self._key = key
+        self._local = local_without_key is True
+
+    def _refusal(self, scope: Any) -> Optional[_Answer]:
+        if self._local and is_internal_request(scope):
+            return None
+        return None if has_bearer_key(scope, self._current_key()) else _NOT_FOUND
+
+    def _current_key(self) -> Secret:
+        if not callable(self._key):
+            return self._key
+        try:
+            return self._key()
+        except Exception as exc:  # noqa: BLE001 — no key to compare with is no way in
+            logger.warning("event=internal_key_unreadable error=%s", type(exc).__name__)
+            return None
+
+
+def added_paths(app: Any, before: Iterable[Any]) -> List[str]:
+    """The paths of the routes added to ``app`` since ``before``, for :class:`InternalOnlyMiddleware`
+    to guard whatever a plugin mounted. ``before`` is a copy, ``list(app.router.routes)``, made
+    before the plugin ran.
+
+    Raises ``ValueError`` rather than leave anything out: for the list of the application itself in
+    place of a copy, for a plugin that added nothing, and for a new route that has no path of its
+    own (a router included whole, a host, a folder of files served as the site), whose paths the
+    host writes down itself. What a plugin adds to a router or an application that was already
+    mounted is not a new route here."""
+    routes = app.router.routes
+    if before is routes:
+        raise ValueError("before must be a copy of the routes, made before the plugin ran")
+    old = list(before)                                       # held, so that no id is used again
+    known = {id(route) for route in old}
+    out: List[str] = []
+    for route in (*routes, *getattr(app.router, "_low_priority_routes", ())):
+        if id(route) in known:
+            continue
+        path = getattr(route, "path", None)
+        if not isinstance(path, str) or not path.startswith("/"):
+            raise ValueError("a new route has no path of its own (a router included whole, a host): "
+                             "pass the paths to guard yourself")
+        out.append(path)
+    if not out:
+        raise ValueError("no route was added: there is no path to guard")
+    return out

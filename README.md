@@ -183,6 +183,21 @@ The scopes, the features and the table of broader scopes are the host's, always 
 durable vault implements the `OAuthVault` protocol. Tokens and secrets are left out of every
 `repr`, and a failed exchange raises with a closed reason and the HTTP status, nothing else.
 
+### 6. `asgi` — a guard in front of a route
+
+```python
+from cogno_aegis.asgi import InternalOnlyMiddleware, added_paths
+
+before = list(app.router.routes)
+instrument(app)                                      # a plugin mounts /metrics
+app.add_middleware(InternalOnlyMiddleware, paths=added_paths(app, before), key=read_operator_key)
+```
+
+The guarded paths answer whoever sends `Authorization: Bearer <key>`; everybody else reads the 404 of
+a path that is not there, however the path was written. A caller on the same machine needs the key
+too: behind a reverse proxy or a tunnel every visitor looks local. `local_without_key=True` opens a
+door with no key to what looks local, for a machine where nothing relays requests.
+
 ## Design
 
 | Principle | How |

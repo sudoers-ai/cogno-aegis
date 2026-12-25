@@ -312,16 +312,59 @@ async def callback(code, state):                      # public: the browser come
 - `google_client_credentials(body)` reads the file Google lets an admin download and refuses with
   one of two reasons (`CLIENT_JSON_MISSING`, `CLIENT_JSON_SERVICE_ACCOUNT`), for you to word.
 
-## 6. Logging
+## 6. Routes only the operator should reach
+
+`InternalOnlyMiddleware` (any ASGI application; no dependency) keeps some paths for whoever holds a
+key, and answers the 404 of a path that is not there to everybody else.
+
+```python
+from cogno_aegis.asgi import InternalOnlyMiddleware, added_paths
+
+before = list(app.router.routes)
+instrument(app)                                       # your observability plugin
+app.add_middleware(
+    InternalOnlyMiddleware,
+    paths=added_paths(app, before),                   # or ["/metrics", "/debug/{name}"]
+    key=lambda: os.environ.get("OPERATOR_KEY"),       # read at each request; None = nobody gets in
+)
+```
+
+- A path is guarded with everything under it, for every method and for WebSockets, and however it was
+  written: the guard compares what the router and a file server under it would read. Route templates
+  are understood; `"/"` is everything.
+- **`root_path`**: list a path with the prefix or without it. The guard knows the prefix the server
+  gives and the application's own, so add it with `app.add_middleware`, or around the application
+  itself; a wrapper that does not show what it wraps (as `.app`) would hide the application's own.
+- A path that could not be guarded raises `ValueError` when it is given, and so do an empty list and,
+  in `added_paths`, a plugin that added nothing, a list that is not a copy, and a new route with no
+  path of its own (a router included whole, a host): list its paths yourself. Call it only when the
+  plugin is on.
+- If other middleware writes a header on every answer, add the guard before it, so that it runs
+  inside it and its 404 carries the same headers as any other.
+- `has_bearer_key(scope, key)` is the check on its own.
+
+**Behind a reverse proxy or a tunnel** every request comes from this machine, and nothing in it has to
+say otherwise: a proxy adds `X-Forwarded-For` and passes on the visitor's `Host` only if it is
+configured to. So the guard takes nobody's address for a key. What such a deployment sets:
+
+- `key`, and the scraper sends it, from this machine as from any other;
+- `local_without_key` stays off. `local_without_key=True` lets in, with no key, a request with a
+  loopback peer, no header of a relay and a `Host` that names this machine
+  (`is_internal_request(scope)`). It is for a machine where nothing relays requests to the
+  application, a developer's for instance; behind a proxy or a tunnel it can open the paths to
+  everybody;
+- in the proxy, no route to these paths at all, when nobody outside should call them.
+
+## 7. Logging
 
 The library emits `key=value` lines: an input rejected, a crisis pattern matched (locale
 only, never the text), a limit of `recovery` reached or a record of it that cannot be read, what was
-done with an invite, and a store of used OAuth states that failed.
-It logs no keys, codes, secrets, tokens, signatures or plaintext.
+done with an invite, a store of used OAuth states or a function that returns a key
+that failed. It logs no keys, codes, secrets, tokens, signatures or plaintext.
 Configure level per package: `logging.getLogger("cogno_aegis").setLevel("INFO")`.
 See [../LOGGING.md](../LOGGING.md).
 
-## 7. What aegis does NOT do (host / other libs)
+## 8. What aegis does NOT do (host / other libs)
 
 - **RBAC / permissions**, **durable stores**, **budget/cost guards**, **HTTP routes** —
   the host's: aegis gives the protocols and the checks they are built from.
