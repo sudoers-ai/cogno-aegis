@@ -16,6 +16,7 @@ Rules answer codes. Standard library only.
 from cogno_aegis.recovery.addresses import (
     PUBLIC_EMAIL_DOMAINS,
     company_domain_matches,
+    company_domain_problem,
     email_domain,
     is_public_email_domain,
     mask_email,
@@ -85,8 +86,8 @@ __all__ = [
     # stores
     "KeyValueStore", "ProcessMemoryStore", "RedisKeyValueStore",
     # addresses
-    "PUBLIC_EMAIL_DOMAINS", "company_domain_matches", "email_domain", "is_public_email_domain",
-    "mask_email", "name_for_mail",
+    "PUBLIC_EMAIL_DOMAINS", "company_domain_matches", "company_domain_problem", "email_domain",
+    "is_public_email_domain", "mask_email", "name_for_mail",
     # errors
     "CodesNotScopedError", "InviteRefused", "StoreFullError",
 ]

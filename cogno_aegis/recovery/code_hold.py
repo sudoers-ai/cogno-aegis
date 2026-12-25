@@ -1,7 +1,7 @@
 """
 cogno_aegis.recovery.code_hold — a conversation that waits for a one-time code.
 
-A visitor whose e-mail is in the company's own domain is sent a code; until it arrives, what they
+A visitor whose e-mail is in a domain the company declared is sent a code; until it arrives, what they
 write is read as the code. The right one proves the mailbox, and a callback of the host gives them
 what the proof is worth (usually a staff role: ``make_role_elevation``).
 

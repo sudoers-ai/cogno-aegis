@@ -2,19 +2,21 @@
 cogno_aegis.recovery.addresses — what an e-mail address and a name may prove, and how they may
 be shown.
 
-A matching domain says «this person works here» only when the domain is the company's own, so an
-address of a consumer mail provider never matches, not even itself. And the domain read here has
-to be the one the message will be delivered to: text that holds two addresses, or a domain two
-programs may read in two ways, has no domain.
+A matching domain says «this person works here» only when the domain is the company's own, and
+only the company knows that: it DECLARES its domains, and nothing here works one out from the
+company's address, which may be a mailbox anybody can have. A known consumer mail provider cannot
+be declared. And the domain read here has to be the one the message will be delivered to: text that
+holds two addresses, or a domain two programs may read in two ways, has no domain.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Collection
+from typing import Any, Callable, Collection, Optional
 
-#: Consumer mail providers: a mailbox in one of them belongs to anybody. Pass your own collection
-#: (``PUBLIC_EMAIL_DOMAINS | {...}``) to add the ones of your market.
+#: Consumer mail providers, where a mailbox belongs to anybody: domains no company may declare. It
+#: refuses and never approves: a domain missing here is not thereby a company's. Pass your own
+#: collection (``PUBLIC_EMAIL_DOMAINS | {...}``) to refuse the ones of your market too.
 PUBLIC_EMAIL_DOMAINS = frozenset({
     "gmail.com", "googlemail.com", "hotmail.com", "hotmail.com.br", "outlook.com", "outlook.com.br",
     "live.com", "msn.com", "yahoo.com", "yahoo.com.br", "ymail.com", "icloud.com", "me.com",
@@ -56,18 +58,32 @@ def is_public_email_domain(domain: str,
     return domain.strip().lower() in public_domains
 
 
-def company_domain_matches(email: str, company_email: str, *,
+def company_domain_problem(domain: Any,
+                           public_domains: Collection[str] = PUBLIC_EMAIL_DOMAINS
+                           ) -> Optional[str]:
+    """Why a company cannot declare ``domain`` as its own (``not_a_domain`` | ``public_provider``),
+    or ``None``. Ask it when the company declares one. ``None`` does not prove that the domain
+    is the company's: who may declare one, and on what proof, is the host's to decide."""
+    if not isinstance(domain, str) or not (plain := email_domain(f"x@{domain}")):
+        return "not_a_domain"
+    return "public_provider" if is_public_email_domain(plain, public_domains) else None
+
+
+def company_domain_matches(email: str, company_domains: Optional[Collection[str]], *,
                            domain_of: Callable[[str], str] = email_domain,
                            public_domains: Collection[str] = PUBLIC_EMAIL_DOMAINS) -> bool:
-    """Is ``email`` in the domain of ``company_email``, and is that domain the company's own?
+    """Is ``email`` in one of the domains the company declared as its own? With none declared the
+    answer is no, whoever asks, and a declared one with a ``company_domain_problem`` counts for
+    nothing. A domain says nothing of the ones under it.
 
-    ``domain_of`` reads the domain. The default reads one plain address and nothing else; a looser
-    reader is unsafe when the text can hold two addresses, because the domain compared may not be
-    the mailbox the code is delivered to."""
+    ``domain_of`` reads the domain of ``email``. The default reads one plain address and nothing
+    else; a looser reader is unsafe when the text can hold two addresses, because the domain
+    compared may not be the mailbox the code is delivered to."""
+    if isinstance(company_domains, str):
+        raise ValueError("company_domains must be a collection of texts")
     domain = domain_of(email)
-    if not domain or is_public_email_domain(domain, public_domains):
-        return False
-    return domain == domain_of(company_email)
+    return any(domain == own.lower() for own in company_domains or ()
+               if company_domain_problem(own, public_domains) is None)
 
 
 def mask_email(email: str) -> str:
@@ -87,5 +103,5 @@ def name_for_mail(name: str, *, name_form: Callable[[str], str]) -> str:
     return shown if any(ch.isalnum() for ch in shown) else ""
 
 
-__all__ = ["PUBLIC_EMAIL_DOMAINS", "company_domain_matches", "email_domain",
-           "is_public_email_domain", "mask_email", "name_for_mail"]
+__all__ = ["PUBLIC_EMAIL_DOMAINS", "company_domain_matches", "company_domain_problem",
+           "email_domain", "is_public_email_domain", "mask_email", "name_for_mail"]
