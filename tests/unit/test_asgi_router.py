@@ -2,8 +2,10 @@
 
 The oracle is the application with no guard. Whatever it serves on a guarded route, however the path
 was written, a stranger in front of the guard is refused; and what it serves on an open route comes
-through as it was."""
+through as it was, unless the path is one that may lead somewhere else (:func:`_climbs`)."""
 
+import itertools
+import re
 from urllib.parse import unquote, urlsplit
 
 import pytest
@@ -52,7 +54,7 @@ def _routes():
             Mount("/mixed", app=Router(routes=[Route("/deep", hidden)]))]))]
 
 
-async def _get(app, path, root="", method="GET"):
+async def _get(app, path, root="", method="GET", headers=()):
     """``(status, headers, body)`` for a stranger."""
     sent = []
 
@@ -61,7 +63,7 @@ async def _get(app, path, root="", method="GET"):
 
     async def receive():
         return {"type": "http.request", "body": b"", "more_body": False}
-    await app({"type": "http", "method": method, "path": path, "root_path": root, "headers": [],
+    await app({"type": "http", "method": method, "path": path, "root_path": root, "headers": headers,
                "query_string": b"", "client": ("203.0.113.9", 1), "server": ("a.example.com", 80),
                "scheme": "http", "http_version": "1.1"}, receive, send)
     return sent[0]["status"], dict(sent[0]["headers"]), b"".join(m.get("body", b"") for m in sent[1:])
@@ -117,9 +119,17 @@ def _written(path, *, every_character=True):
         yield "/" + chr(number) + path
 
 
+def _climbs(path):
+    """A path that is refused whatever it is for: with a "..", a backslash or a NUL, or an absolute path
+    behind an escape, as it came or decoded once more."""
+    return any(re.search(r"(^|[/\n])\.\.([/\n]|$)|[\\\0]", one) for one in (path, unquote(path))) or (
+        re.search("/%2[fF]", path) is not None)
+
+
 async def _compare(bare, guarded, paths, root=""):
     """Asks both applications for each path. How many a guarded route answered, how many redirects
-    led to one, how many an open route answered, and which of these the guard refused."""
+    led to one, how many an open route answered, and which of these the guard refused with no ".." or
+    the like in them."""
     reached = turned = opened = 0
     strict = set()
     for asked in paths:
@@ -135,7 +145,10 @@ async def _compare(bare, guarded, paths, root=""):
                 assert (await _get(guarded, asked, root))[0] == 404, repr(asked)
         elif body == OPEN:
             opened += 1
-            if (await _get(guarded, asked, root))[2] != OPEN:
+            through = (await _get(guarded, asked, root))[2] == OPEN
+            if _climbs(asked):
+                assert not through, repr(asked)
+            elif not through:
                 strict.add(asked)
     return reached, turned, opened, strict
 
@@ -166,16 +179,79 @@ async def test_the_same_with_a_root_path(root, prefixed, outside):
     assert strict <= {"//debug/"}
 
 
+def _tree(top):
+    """A folder that is served, with links in it that lead out, and what lies around it."""
+    site = top / "site"
+    (site / "in").mkdir(parents=True)
+    (top / "etc").mkdir()
+    for name in ("private.txt", "in/private.txt"):
+        (site / name).write_bytes(HIDDEN)
+    for name in ("public.txt", "in/public.txt"):
+        (site / name).write_bytes(OPEN)
+    for name in ("outside.txt", "etc/passwd"):
+        (top / name).write_bytes(OUTSIDE)
+    (site / "link.txt").symlink_to(top / "outside.txt")
+    (site / "etc").symlink_to(top / "etc")
+    return Starlette(routes=[Mount("/files", app=StaticFiles(directory=site))])
+
+
+OUTSIDE = b"outside"
+PRIVATE = ["/files/private.txt", "/files/in/private.txt"]
+
+
 @pytest.mark.parametrize("path", ["/files/./private.txt", "/files//private.txt", "/files/private.txt/",
-                                  "/files/x/../private.txt", "/files/x/..//./private.txt"])
+                                  "/files/.//./private.txt"])
 async def test_a_file_under_a_mount_is_guarded_however_its_folder_resolves_it(tmp_path, path):
-    for name, text in (("private.txt", HIDDEN), ("public.txt", OPEN)):
-        (tmp_path / name).write_bytes(text)
-    bare = Starlette(routes=[Mount("/files", app=StaticFiles(directory=tmp_path))])
-    guarded = InternalOnlyMiddleware(bare, paths=["/files/private.txt"])
+    bare = _tree(tmp_path)
+    guarded = InternalOnlyMiddleware(bare, paths=PRIVATE)
     assert (await _get(bare, path))[2] == HIDDEN
     assert (await _get(guarded, path))[0] == 404
     assert (await _get(guarded, path.replace("private", "public")))[2] == OPEN
+
+
+@pytest.mark.parametrize("path", [
+    "/files/../site/public.txt", "/files/x/../public.txt", "/files/in/../public.txt", "/files/..", "/..",
+    "/files/..\n", "/files/%2e%2E/site/public.txt", "/files/x%2F..%2Fpublic.txt", "/files/..%2Fsite",
+    "/files/%2Fetc/passwd", "/files/%2fetc%2fpasswd", "/files\\public.txt", "/files/..\\public.txt",
+    "/files/%5Cetc", "/files/public.txt\0", "/files/public.txt%00", "/open/.."])
+async def test_a_path_that_may_climb_is_refused_whatever_it_is_for(tmp_path, path):
+    """The guard does not know the name of the folder that is served, and ``..`` and that name lead
+    back into it. So it no longer matters that such a path is one of an open file. A path here is
+    decoded once, as a server does: what is left of an escape is what was escaped twice."""
+    seen = []
+
+    async def inside(scope, receive, send):
+        seen.append(scope["path"])
+        await _tree(tmp_path)(scope, receive, send)
+    key = [(b"authorization", b"Bearer k")]
+    for guarded in (InternalOnlyMiddleware(inside, paths=PRIVATE, key="k"),
+                    GatewayOnlyMiddleware(inside, paths=PRIVATE, secret=None, header="X-Edge-Key")):
+        assert (await _get(guarded, path))[::2] == (404, b'{"detail":"Not Found"}')
+    assert seen == []
+    await _get(InternalOnlyMiddleware(inside, paths=PRIVATE, key="k"), path, headers=key)
+    assert seen == [path]                                    # who holds the key asks the application
+
+
+async def test_no_way_of_writing_a_path_brings_a_guarded_file_nor_one_outside_the_folder(tmp_path):
+    bare, top = _tree(tmp_path), str(tmp_path)
+    guarded = InternalOnlyMiddleware(bare, paths=PRIVATE)
+    words = ("", ".", "..", "../site", "in", "in/..", f"../../{tmp_path.name}/site", top, "%2e%2e", "..\\")
+    names = ("private.txt", "public.txt", "link.txt", "etc/passwd", "outside.txt")
+    delivered = {HIDDEN: 0, OPEN: 0}
+    for first, second, name, end in itertools.product(words, words, names, ("", "/", "/.", "\n", "\0")):
+        asked = f"/files/{first}/{second}/{name}{end}"
+        was, now = (await _get(bare, asked))[2], (await _get(guarded, asked))[2]
+        assert was != OUTSIDE and now not in (HIDDEN, OUTSIDE), repr(asked)
+        if was in delivered:
+            delivered[was] += 1
+            assert now == (OPEN if was == OPEN and not _climbs(asked) else b'{"detail":"Not Found"}')
+    assert delivered[HIDDEN] > 20 and delivered[OPEN] > 20
+
+
+def test_a_path_that_may_climb_cannot_be_listed():
+    for path in ("/x/../metrics", "/metrics/..", "/files\\private.txt", "/metrics\0", "/%2e%2e/metrics"):
+        with pytest.raises(ValueError, match="written plainly"):
+            InternalOnlyMiddleware(None, paths=[path])
 
 
 @pytest.mark.parametrize("path, root", [

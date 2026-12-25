@@ -18,6 +18,9 @@ that knows nothing on its machine relays requests; :func:`is_internal_request` i
 **A path is compared as the application behind reads it:** with its ``root_path`` and without it,
 and in every spelling that its router, or a file server mounted on it, takes for the same path. The
 middlewares answer before the router is asked, so a refusal is the same for every method and body.
+One that may lead somewhere else than it says (it has a ``..``, a backslash or a NUL in it, or an
+escape that hides one of them) is refused like a guarded one, whatever it is for: ``/files/../<folder>``
+is the folder that ``/files`` serves, and only the file server knows its name.
 
 Keys and secrets are the host's: this module reads no environment, and it never logs what a request
 carried, a path or an address.
@@ -30,6 +33,7 @@ import json
 import logging
 import posixpath
 import re
+import urllib.parse
 from typing import Any, Awaitable, Callable, Iterable, List, Optional, Sequence, Tuple, Union
 
 from cogno_aegis.errors import MissingExtraError
@@ -84,12 +88,23 @@ def _same(presented: str, secret: Union[str, bytes]) -> bool:
 _Pattern = Tuple[Optional[str], ...]
 
 
+def _may_climb(path: str) -> bool:
+    """Could a program behind the guard take this path out of the folder, or the prefix, it names? It
+    has a ``..``, a backslash or a NUL, as the server decoded it or decoded once more, or an escape
+    that hides an absolute path."""
+    return "/%2f" in path.lower() or any(
+        "\0" in one or "\\" in one or ".." in re.split(r"[/\n]", one)
+        for one in (path, urllib.parse.unquote(path)))
+
+
 def _pattern(path: Any) -> _Pattern:
     """A path, or a route template, as a :data:`_Pattern`: ``{name}`` stands for one segment and
     ``{rest:path}`` for whatever follows. Where a template is ambiguous the pattern covers more,
     never less."""
     if not isinstance(path, str) or not path.startswith("/"):
         raise ValueError("a guarded path must be a string that starts with '/'")
+    if _may_climb(path):
+        raise ValueError("a guarded path is written plainly: no '..', no backslash, no NUL")
     out: List[Optional[str]] = []
     for part in path.rstrip("/").split("/"):
         if _SPANNING.search(part):
@@ -159,8 +174,9 @@ _NOT_FOUND = _answer(404, "Not Found")
 
 
 class _PathGuard:
-    """Asks :meth:`_refusal` about every request for ``paths``, each one and everything under it,
-    before the application sees it. Every other path passes untouched."""
+    """Asks :meth:`_refusal` about every request for ``paths``, each one and everything under it, and
+    for a path that :func:`_may_climb`, before the application sees it. Every other path passes
+    untouched."""
 
     def __init__(self, app: Any, paths: Iterable[str]) -> None:
         if isinstance(paths, (str, bytes)):
@@ -187,7 +203,7 @@ class _PathGuard:
 
     def _covers(self, scope: Any) -> bool:
         path = scope.get("path")
-        if not isinstance(path, str) or (path and not path.startswith("/")):
+        if not isinstance(path, str) or (path and not path.startswith("/")) or _may_climb(path):
             return True                                      # not a path anybody can compare
         roots = _roots(self.app, scope)
         seen = {_without(path, root) for root in roots} or {path}

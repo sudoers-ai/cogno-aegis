@@ -41,8 +41,9 @@
 - `cogno_aegis.asgi`: `InternalOnlyMiddleware` answers a set of paths, in whatever way they are
   written, to the holder of a key, and the 404 of a path that is not there to everybody else;
   `added_paths` are the paths a plugin mounted. A request that only looks local
-  (`is_internal_request`) needs the key too, unless `local_without_key` is the literal `True`. No
-  dependency.
+  (`is_internal_request`) needs the key too, unless `local_without_key` is the literal `True`. A path
+  that may lead somewhere else than it says (a `..`, a backslash, a NUL, or an escape that hides one)
+  is refused whatever it is for. No dependency.
 - `cogno_aegis.asgi.GatewayOnlyMiddleware` lets in only the gateway holding a shared secret. With no
   secret the paths are not there (one 404 for every method and body), unless `open_without_secret`
   is the literal `True`. `make_gateway_guard` is the same rule as a FastAPI dependency (new

@@ -332,6 +332,14 @@ app.add_middleware(
 - A path is guarded with everything under it, for every method and for WebSockets, and however it was
   written: the guard compares what the router and a file server under it would read. Route templates
   are understood; `"/"` is everything.
+- **A path that may lead somewhere else is refused, whatever it is for**: one with a `..`, a backslash
+  or a NUL in it, or with an escape left after the server's decoding that hides one of them or an
+  absolute path (`%252e%252e`, `/%252Fetc`). When `/files` serves the folder `site`,
+  `/files/../site/report.txt` is `/files/report.txt`, and only the file server knows that name. Whoever
+  holds the key may still send one; a browser resolves the `..` itself and never does.
+- **It compares names, not files.** A file server may give a guarded file another name: a link inside
+  the folder, `index.html` under the name of its folder, another case on a file system that ignores it.
+  Guard the whole folder, or keep the file out of a folder that is served.
 - **`root_path`**: list a path with the prefix or without it. The guard knows the prefix the server
   gives and the application's own, so add it with `app.add_middleware`, or around the application
   itself; a wrapper that does not show what it wraps (as `.app`) would hide the application's own.
