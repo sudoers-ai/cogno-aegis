@@ -116,9 +116,10 @@ def test_the_company_and_the_role(rig):
 
 
 def test_every_company_of_the_query_counts(rig):
-    assert rig.ask("GET", "/v1/models?tenant_id=acorn", "clerk")[0] == 200
+    assert rig.ask("GET", "/v1/models?tenant_id=acorn", "owner")[0] == 200
+    assert rig.ask("GET", "/v1/models?tenant_id=acorn", "clerk") == (403, "forbidden: tenant admin required", None)
     for query in ("", "?tenant_id=birch", "?tenant_id=birch&tenant_id=acorn", "?tenant_id=acorn&tenant_id=birch"):
-        assert rig.ask("GET", "/v1/models" + query, "clerk") == (403, "forbidden: outside tenant scope", None)
+        assert rig.ask("GET", "/v1/models" + query, "owner") == (403, "forbidden: outside tenant scope", None)
 
 
 def test_the_path_and_the_query_have_to_agree(rig):

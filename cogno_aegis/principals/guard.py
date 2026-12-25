@@ -72,8 +72,10 @@ class RouteTable:
       none is refused. A route that names it in its path AND in its body belongs here as well;
     * ``query_scoped`` — templates that name it in the query, open to somebody of that company. A
       request that names none is refused;
-    * ``open_reads`` — reads of a company that need no administrator of it. Every other read, and
-      every write, asks for one.
+    * ``open_reads`` — reads of a company that need no administrator of it, each by its whole template,
+      whichever list says how it names the company: one of ``query_scoped`` or ``body_scoped`` is open
+      only if it is written here too. Every other read of a company, and every write, asks for its
+      administrator.
     """
 
     tenant_fragments: Tuple[str, ...] = ()
@@ -245,20 +247,19 @@ class AccessGuard:
             raise self._forbidden("tenant", principal, call, "forbidden: outside tenant scope")
         if settled:
             return principal
-        if about_a_tenant or about_the_caller:
-            pass
-        elif call.method == "GET" and call.template in self._routes.catalogue_reads:
-            pass
-        elif not everywhere and call.template not in (
-                self._routes.body_scoped | self._routes.query_scoped):
-            # By template and never by the mere presence of a company in the request: adding one's own
-            # to the address must not open a route that is in no list.
-            raise self._forbidden("global", principal, call, "forbidden: global-admin required")
+        if not (about_a_tenant or about_the_caller):
+            if call.method == "GET" and call.template in self._routes.catalogue_reads:
+                return principal                    # what the build ships: no company's
+            if not everywhere and call.template not in (
+                    self._routes.body_scoped | self._routes.query_scoped):
+                # By template and never by the mere presence of a company in the request: adding one's
+                # own to the address must not open a route that is in no list.
+                raise self._forbidden("global", principal, call, "forbidden: global-admin required")
         # Which company was the first question. What the caller may do there is the second.
-        if call.method not in SAFE_METHODS or (
-                (about_a_tenant or about_the_caller) and call.template not in self._routes.open_reads):
-            tenant_id = call.path_tenant if about_a_tenant else principal.tenant_id
-            self.require_tenant_admin(principal, tenant_id, call)
+        if call.method in SAFE_METHODS and call.template in self._routes.open_reads:
+            return principal
+        self.require_tenant_admin(principal, call.path_tenant if about_a_tenant else principal.tenant_id,
+                                  call)
         return principal
 
     def _keeps_to_its_own(self, principal: Principal, call: RouteCall, about_a_tenant: bool,

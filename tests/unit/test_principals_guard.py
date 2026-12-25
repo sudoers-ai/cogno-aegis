@@ -189,21 +189,51 @@ def test_a_company_in_the_body_is_the_callers_and_the_role_is_asked_too():
     def checkout(method, *body):
         return RouteCall(method, CHECKOUT, body_tenants=body)
 
-    assert scope_of(OWNER, checkout("POST", "acorn")) is None and scope_of(CLERK, checkout("GET", "acorn")) is None
-    assert scope_of(CLERK, checkout("POST", "acorn")) == "role"
+    assert scope_of(OWNER, checkout("POST", "acorn")) is None and scope_of(OWNER, checkout("GET", "acorn")) is None
+    assert scope_of(CLERK, checkout("POST", "acorn")) == scope_of(CLERK, checkout("GET", "acorn")) == "role"
     for body in ((), ("birch",), ("acorn", "birch"), ("",)):
         assert scope_of(OWNER, checkout("POST", *body)) == scope_of(HOMELESS, checkout("POST", *body)) == "tenant"
     assert scope_of(OWNER, call("POST", CHECKOUT)) == "tenant" and scope_of(OPERATOR, call("POST", CHECKOUT)) is None
 
 
 def test_a_company_in_the_query_opens_only_the_listed_routes():
-    assert scope_of(CLERK, call("GET", MODELS, None, "acorn")) is None
-    assert scope_of(CLERK, call("POST", MODELS, None, "acorn")) == "role"
+    assert scope_of(OWNER, call("GET", MODELS, None, "acorn")) is None
+    assert scope_of(CLERK, call("GET", MODELS, None, "acorn")) == scope_of(CLERK, call("POST", MODELS, None, "acorn")) == "role"
     for asked in ((), ("birch",), ("",), ("birch", "acorn"), ("acorn", "birch")):
         assert scope_of(OWNER, call("GET", MODELS, None, *asked)) == "tenant"
     assert scope_of(HOMELESS, call("GET", MODELS, None, "")) == "tenant"
     assert scope_of(OWNER, call("DELETE", COMPANIES, "acorn", "acorn")) == "global"
     assert scope_of(OWNER, call("DELETE", COMPANIES, "birch", "acorn")) == "tenant"
+
+
+# One route of each way of naming the company, and the call its own people make of it.
+ABOUT_A_COMPANY = {
+    "path": (PEOPLE, lambda method: call(method, PEOPLE, "acorn")),
+    "caller": (MEMBERS, lambda method: call(method, MEMBERS)),
+    "caller, one of them": (MEMBER, lambda method: call(method, MEMBER)),
+    "query": (MODELS, lambda method: call(method, MODELS, None, "acorn")),
+    "body": (CHECKOUT, lambda method: RouteCall(method, CHECKOUT, body_tenants=("acorn",))),
+}
+
+
+@pytest.mark.parametrize("template, asked", ABOUT_A_COMPANY.values(), ids=ABOUT_A_COMPANY)
+@pytest.mark.parametrize("role", ["VISITOR", "CLERK", "CHIEF", "", None], ids=repr)
+def test_a_read_is_the_administrators_until_its_whole_template_is_listed_as_open(template, asked, role):
+    lists = {name: getattr(ROUTES, name) for name in ("tenant_fragments", "self_suffixes", "self_fragments",
+                                                      "catalogue_reads", "body_scoped", "query_scoped")}
+    closed = guard(routes=RouteTable(**lists, open_reads={template + "/x", template[:-1], template.upper()}))
+    opened = guard(routes=RouteTable(**lists, open_reads={template}))
+    for method in READS:
+        assert scope_of(login(role), asked(method), closed) == "role"
+        assert scope_of(login(role), asked(method), opened) is None
+        assert scope_of(OWNER, asked(method), closed) is None and scope_of(OPERATOR, asked(method), closed) is None
+    for method in WRITES:
+        assert scope_of(login(role), asked(method), opened) == "role" and scope_of(OWNER, asked(method), opened) is None
+
+
+def test_listing_a_read_as_open_does_not_say_whose_it_is():
+    using = guard(routes=RouteTable(open_reads={"/v1/new"}))
+    assert scope_of(OWNER, call("GET", "/v1/new"), using) == scope_of(CLERK, call("GET", "/v1/new"), using) == "global"
 
 
 def test_an_empty_table_opens_nothing():
