@@ -4,7 +4,7 @@ import builtins
 from types import SimpleNamespace
 
 import pytest
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request, WebSocket
 from fastapi.testclient import TestClient
 
 from cogno_aegis import MissingExtraError
@@ -207,6 +207,32 @@ def test_what_the_guard_is_asked_about():
     bare = SimpleNamespace(method="GET", scope={}, path_params={}, query_params=SimpleNamespace(
         getlist=lambda name: []))
     assert route_call(bare).template == ""
+
+
+def test_a_websocket_is_refused_whoever_asks():
+    """`docs/GUARD.md`: the guard is for HTTP routes, and it opens a websocket to nobody."""
+    ran, path = [], "/v1/company/{tenant_id}/live"
+    guard = AccessGuard(roles=LoginRoles(admin="OWNER", platform=frozenset({"OPERATOR"})), service_key=KEY,
+                        tokens=Tokens(), routes=RouteTable(tenant_fragments=("/company/{tenant_id}",),
+                                                           open_reads=frozenset({path})))
+
+    async def live(websocket: WebSocket):
+        ran.append(websocket.url.path)
+        await websocket.accept()
+        await websocket.close()
+
+    auth = make_access_dependency(guard)
+    for dependency, opens in ((auth, False), (require_tenant_admin(auth, guard), False), (lambda: None, True)):
+        app = FastAPI()
+        app.add_api_websocket_route(path, live, dependencies=[Depends(dependency)])
+        for headers in ({}, *({"Authorization": f"Bearer {token}"} for token in (KEY, "owner", "clerk", "forged"))):
+            ran.clear()
+            try:
+                with TestClient(app).websocket_connect("/v1/company/acorn/live", headers=headers):
+                    opened = True
+            except Exception:  # noqa: BLE001 — how it is refused is the framework's
+                opened = False
+            assert (opened, bool(ran)) == (opens, opens)
 
 
 def test_no_guard_is_no_dependency_and_never_an_open_route():

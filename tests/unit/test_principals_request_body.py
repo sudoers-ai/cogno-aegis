@@ -69,7 +69,7 @@ def scope(path, token="", content_type="application/json"):
 class Rig:
     """One guarded route that keeps what it was given."""
 
-    def __init__(self, endpoint=None, **options):
+    def __init__(self, endpoint=None, body_scoped=frozenset({CHECKOUT}), **options):
         self.served, self.told = [], []
 
         async def nothing():
@@ -77,7 +77,7 @@ class Rig:
 
         guard = AccessGuard(roles=LoginRoles(admin="OWNER", platform=frozenset({"OPERATOR"})), service_key=KEY,
                             tokens=Tokens(), doors=[DOOR], on_refused=self.told.append,
-                            routes=RouteTable(body_scoped=frozenset({CHECKOUT}),
+                            routes=RouteTable(body_scoped=body_scoped,
                                               tenant_fragments=("/company/{tenant_id}",)))
         self.app = FastAPI()
         for path in (CHECKOUT, UPLOAD):
@@ -216,6 +216,19 @@ def once(stream):
         async for piece in stream(self):
             yield piece
     return streamed
+
+
+async def test_a_route_is_body_scoped_only_under_the_paths_that_are_declared():
+    """`docs/GUARD.md`: one endpoint served under two paths, and the table names one of them. Under the
+    other nobody reads the body, so its company is the endpoint's to compare."""
+    both = frozenset({CHECKOUT, UPLOAD})
+    for declared, undeclared in ((frozenset({CHECKOUT}), (200, None)), (both, (403, OUTSIDE))):
+        rig = Rig(as_bytes, body_scoped=declared)
+        for body in (named("birch"), named("acorn")):
+            own = body == named("acorn")
+            assert await rig.ask(Sender([body])) == ((200, None) if own else (403, OUTSIDE))
+            assert await rig.ask(Sender([body]), path=UPLOAD.replace("{tenant_id}", "acorn")) == (
+                (200, None) if own else undeclared)
 
 
 # ── what it names ────────────────────────────────────────────────────────────────────

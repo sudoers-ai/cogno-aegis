@@ -24,9 +24,17 @@ serves it: every mount, every prefix, and the route's own end.
   the platform included, and the log says `scope=route`. The usual causes: a mounted application with a
   `root_path` of its own; a mount and a route that both have a parameter of the same name; a mount that
   a middleware hides from the application above it.
+- **A route is what its path says it is.** An endpoint that is served under another path than the one that
+  is declared is another route there: outside `body_scoped`, where nobody reads the company its body
+  names. Declare every path it is served under.
 - **What is before the outermost application is not in the template.** A proxy's prefix is one, and so
   is a dispatcher of another framework that shares the address between two applications: the guard
   cannot tell one from the other. Give each of those applications a guard of its own.
+
+## Websockets
+
+A websocket is refused in every case, whoever asks and whatever the tables say: the connection does not
+open, for the platform either. Check its caller in the endpoint, before you accept it.
 
 ## The company
 
@@ -53,7 +61,8 @@ So the endpoint keeps its own check, and compares the company it is about to ser
 ## The secrets
 
 The service key and the secret of the tokens have at least 32 bytes (`cogno_aegis.generate_secret()`),
-and a guard is not built with less. `unsafe_allow_short_*` is for the days it takes to change one, and
+and a guard is not built with less, nor with one that holds only blanks (`is_blank_secret`: a key of NULs
+is the empty key, whatever its length). `unsafe_allow_short_*` is for the days it takes to change one, and
 each start logs `event=short_secret_allowed` with the class that holds it, and nothing about it.
 
 ## The companies
