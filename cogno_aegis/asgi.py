@@ -296,7 +296,8 @@ def has_bearer_key(scope: Any, key: Secret) -> bool:
 
 class InternalOnlyMiddleware(_PathGuard):
     """404 on ``paths``, each one and everything under it, unless the request carries ``key``
-    (:func:`has_bearer_key`). Every other path passes untouched.
+    (:func:`has_bearer_key`). Every other path passes untouched, unless it may lead somewhere else than
+    it says (a ``..``, a backslash, a NUL): that one needs the key too.
 
     ``paths`` are paths or route templates, with the application's ``root_path`` or without it;
     ``"/"`` is the whole application. One that could not be guarded, and an empty list, raise
@@ -412,7 +413,8 @@ class _Gateway:
 
 class GatewayOnlyMiddleware(_PathGuard):
     """Lets only the caller that sends ``secret`` in ``header`` reach ``paths``, each one and
-    everything under it. Every other path passes untouched.
+    everything under it. Every other path passes untouched, unless it may lead somewhere else than it
+    says (a ``..``, a backslash, a NUL): that one needs the secret too.
 
     * ``secret`` set: the header must equal it (constant time), else 401 with ``detail`` and the
       header's name in ``WWW-Authenticate``. ``open_without_secret`` is ignored: a secret that is

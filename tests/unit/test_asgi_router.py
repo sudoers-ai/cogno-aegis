@@ -248,8 +248,18 @@ async def test_a_path_that_was_listed_with_a_segment_to_spare_is_guarded(listed)
                              Route("/x/./metrics", _says(HIDDEN)), Route("/x", _says(OPEN))])
     guarded = InternalOnlyMiddleware(bare, paths=[listed])
     for path in ("/x//metrics", "/x/metrics", "/x/./metrics", "/x//metrics\n", "/x/./metrics\n"):
-        assert (await _get(bare, path))[2] == HIDDEN and (await _get(guarded, path))[0] == 404
+        assert (await _get(bare, path.rstrip("\n")))[2] == HIDDEN
+        assert (await _get(guarded, path))[0] == 404
     assert (await _get(guarded, "/x"))[2] == OPEN
+
+
+async def test_a_line_break_may_be_a_whole_name():
+    """So it is not only taken off the end: without it this path is ``/debug``, which nobody listed."""
+    bare = Starlette(routes=[Route("/debug/{name}", _says(HIDDEN)), Route("/debug", _says(OPEN))])
+    guarded = InternalOnlyMiddleware(bare, paths=["/debug/{name}"])
+    assert (await _get(bare, "/debug/\n"))[2] == HIDDEN
+    assert (await _get(guarded, "/debug/\n"))[0] == 404
+    assert (await _get(guarded, "/debug"))[2] == OPEN
 
 
 def _tree(top):
