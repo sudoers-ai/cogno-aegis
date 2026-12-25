@@ -16,7 +16,8 @@ This library follows the Cogno house rule: **libraries emit, the host configures
 - **WARNING** — a guard tripped (input rejected for length/audio duration, a crisis
   pattern matched, a one-time code asked for after the last try), or a recovery flow
   met a record or a callback that failed.
-- **INFO / DEBUG** — none.
+- **INFO** — `recovery.invites` only: an invite was issued, sent again or cancelled.
+- **DEBUG** — none.
 
 The crypto and hmac primitives are deliberately silent: they never log keys, secrets,
 signatures, plaintext, or the user input they screen.
@@ -30,6 +31,9 @@ signatures, plaintext, or the user input they screen.
   `event=code_hold_unreadable` (with the exception class in `error`).
 - `cogno_aegis.recovery.reset` — WARNING `event=password_link_unreadable`,
   `event=password_link_kept` (both with the exception class in `error`).
+- `cogno_aegis.recovery.invites` — INFO `event=invite_changed` (with `action` and the
+  number in `invite`); WARNING `event=invite_audit_failed` (with `invite` and the
+  exception class in `error`).
 
 Keys, passphrases, salts, plaintext, ciphertext, signatures and screened user
 text are **never** logged at any level. Neither are one-time codes, reset tokens,
