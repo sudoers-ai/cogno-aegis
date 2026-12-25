@@ -7,8 +7,8 @@ that let somebody in without the usual key.
 Infra-agnostic, host-injected, **fail-loud**, deps-minimal.
 
 > _aegis_ (αἰγίς) — the shield. The pure, reusable security core extracted from the
-> parent Cogno SaaS (`core/{crypto,auth,input_guard}.py`). What needs a database or a
-> product's own rules (durable stores, RBAC tables, budget guards) stays **with the host**. What
+> parent Cogno SaaS (`core/{crypto,auth,input_guard}.py`). Durable stores, budget
+> guards and what each role may do stay **with the host**: a role is a name the host passes in. What
 > `cogno_aegis.recovery` keeps, in the store the host gives it, ends by itself: digests, counts, and
 > an open hold, which has in it the e-mail address its code goes to and the name of the person.
 

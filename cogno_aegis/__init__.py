@@ -28,7 +28,7 @@ The groups:
   protocol, one-time codes kept apart by door). Import it from ``cogno_aegis.accounts``.
 
 The first three are adapted from the parent cogno's ``core/{crypto,auth,input_guard}.py``.
-Durable stores, RBAC tables and budget guards stay with the host.
+Durable stores, budget guards and what each role may do stay with the host.
 """
 
 from importlib.metadata import PackageNotFoundError

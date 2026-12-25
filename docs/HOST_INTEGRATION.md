@@ -519,8 +519,14 @@ signatures or plaintext, and nothing a request carried. Configure level per pack
 
 ## 10. What aegis does NOT do (host / other libs)
 
-- **RBAC / permissions**, **durable stores**, **budget/cost guards**, **HTTP routes** —
-  the host's: aegis gives the protocols and the checks they are built from.
+- **RBAC / permissions** — the host's: aegis has no table of roles and does not say what one may do. It
+  answers whether an account's role is in a set you pass (`has_role`), and it raises a person you count
+  as a guest to the staff role you name, once a code proved the address (`make_role_elevation`).
+- **Durable stores** — aegis gives the protocols, and stores in memory for development and tests.
+  Only the short-lived records of `recovery` have one for production, `RedisKeyValueStore`, over your
+  client.
+- **Budget/cost guards** and **HTTP routes** — the host's. `cogno_aegis.asgi` decides who reaches a
+  route, and has none.
 - **Key management / rotation / KMS** — the host owns key lifecycle; aegis only
   uses the key you hand it.
 - **Policy** — fail-open vs fail-closed on a missing webhook secret, what to do on
