@@ -12,7 +12,7 @@ the call have already passed, and the endpoint can read it again.
 
 The guard is asked about the FULL path of the route, so the templates of a :class:`RouteTable` are
 written with the prefix of the router and the path of the mount. A request whose full path cannot be
-told is a ``403`` for everybody, whatever its own end is.
+told is a ``403`` for everybody, whatever its own end is. ``docs/GUARD.md`` says what a host declares.
 
 Needs the ``fastapi`` extra. The import is inside each function, so this module loads without it.
 """

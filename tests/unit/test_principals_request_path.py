@@ -313,6 +313,19 @@ def test_an_application_that_changes_its_root_does_not_change_its_address():
     assert ask(an_app(mounts=[("/internal", inner)]), "/internal/plans", "visitor") == UNKNOWN
 
 
+def test_a_mount_that_a_middleware_hides_is_unknown():
+    def hidden(app):
+        async def middleware(scope, receive, send):
+            await app(scope, receive, send)
+        return middleware
+
+    auth = make_access_dependency(a_guard(catalogue_reads=frozenset({"/internal/plans", UNDER + PLANS})))
+    inner = an_app(a_router(auth, PLANS))
+    assert ask(an_app(mounts=[("/internal", hidden(inner))]), "/internal/plans", "visitor") == (200, None)
+    assert ask(an_app(mounts=[("/internal", hidden(an_app(mounts=[("/v2", inner)])))]), UNDER + PLANS,
+               "visitor") == UNKNOWN
+
+
 def test_an_application_mounted_in_itself_has_an_end():
     auth = make_access_dependency(a_guard(catalogue_reads=frozenset({"/a/plans"})))
     app = an_app(a_router(auth, PLANS))
