@@ -11,7 +11,9 @@ What the library fixes is the direction of every doubt, which is a refusal.
 * :mod:`~cogno_aegis.principals.login` — the login behind the token, read again;
 * :mod:`~cogno_aegis.principals.guard` — may this caller make this call;
 * :mod:`~cogno_aegis.principals.fastapi_auth` — the guard as dependencies (``fastapi`` extra);
-* :mod:`~cogno_aegis.principals.internal_calls` — a credential that lives for one call.
+* :mod:`~cogno_aegis.principals.internal_calls` — a credential that lives for one call;
+* :mod:`~cogno_aegis.principals.marking` — who may give or take a role or a persona;
+* :mod:`~cogno_aegis.principals.grants` — who may reach a persona that administers.
 """
 
 from cogno_aegis.principals.errors import (
@@ -23,6 +25,14 @@ from cogno_aegis.principals.errors import (
     ReservedIdError,
     TokenRefused,
 )
+from cogno_aegis.principals.grants import (
+    adds_admin_mark,
+    admin_class_ids,
+    admin_grants,
+    admin_reach,
+    admin_turn_grants,
+    is_admin_class,
+)
 from cogno_aegis.principals.guard import AccessGuard, CallDoor, RouteCall, RouteTable
 from cogno_aegis.principals.internal_calls import (
     CallCredentials,
@@ -32,6 +42,13 @@ from cogno_aegis.principals.internal_calls import (
     link_call_door,
 )
 from cogno_aegis.principals.login import ActiveLoginCheck
+from cogno_aegis.principals.marking import (
+    AdminMarks,
+    MarkingRefused,
+    MarkingRule,
+    check_marking_authority,
+    is_global_admin,
+)
 from cogno_aegis.principals.resolvers import (
     ApiKeyTenantResolver,
     HeaderIdentityResolver,
@@ -85,9 +102,22 @@ __all__ = [
     "CallPolicy",
     "LinkCallCredentials",
     "link_call_door",
+    # marking
+    "AdminMarks",
+    "MarkingRule",
+    "check_marking_authority",
+    "is_global_admin",
+    # grants
+    "adds_admin_mark",
+    "admin_class_ids",
+    "admin_grants",
+    "admin_reach",
+    "admin_turn_grants",
+    "is_admin_class",
     # errors
     "AccessRefused",
     "CallRefused",
+    "MarkingRefused",
     "MissingPackageError",
     "NoCredentialError",
     "RequestRefused",
