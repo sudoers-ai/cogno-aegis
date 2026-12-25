@@ -6,8 +6,10 @@ Two questions, asked in this order for every request:
 * :meth:`AccessGuard.authenticate` — who is it? A per-call credential (:class:`CallDoor`), the
   service's own key, or the signed token of a login.
 * :meth:`AccessGuard.authorize` — may it make THIS call? Which company it may touch, and what it may
-  do there. The routes are the host's (:class:`RouteTable`) and a route that is in no list is the
-  platform's alone, so one that is added tomorrow is born closed.
+  do there. EVERY company the call names, in the path, in the query and in a body that was read, has
+  to be the caller's own: one that is not refuses the call, whatever route it is. The routes are the
+  host's (:class:`RouteTable`) and a route that is in no list is the platform's alone, so one that is
+  added tomorrow is born closed.
 
 Nothing here knows an HTTP framework: a refusal is an :class:`AccessRefused` with the status and the
 sentence to answer with. :mod:`cogno_aegis.principals.fastapi_auth` turns both into dependencies.
@@ -36,17 +38,22 @@ _KNOWN_METHODS = SAFE_METHODS | {"POST", "PUT", "PATCH", "DELETE"}
 @dataclass(frozen=True)
 class RouteCall:
     """One request, as the guard sees it: the method, the route's TEMPLATE (never the address that
-    was typed) and every company it names."""
+    was typed) and every company it names.
+
+    ``body_tenants`` is ``None`` when nobody read the body, or nobody could: an unknown answer, which
+    a route of :attr:`RouteTable.body_scoped` refuses."""
 
     method: str
     template: str
     path_tenant: Optional[str] = None
     query_tenants: Tuple[str, ...] = ()
+    body_tenants: Optional[Tuple[str, ...]] = None
 
     @property
     def tenants(self) -> Tuple[str, ...]:
-        """Every company the request names, in the query and in the path."""
-        return self.query_tenants + (() if self.path_tenant is None else (self.path_tenant,))
+        """Every company the request names: in the query, in the path and in the body."""
+        return (self.query_tenants + (() if self.path_tenant is None else (self.path_tenant,))
+                + (self.body_tenants or ()))
 
 
 @dataclass(frozen=True)
@@ -57,13 +64,14 @@ class RouteTable:
     * ``tenant_fragments`` — a template that contains one is about the company in its path: a global
       administrator, or somebody of that company;
     * ``self_fragments`` / ``self_suffixes`` — a template that contains, or ends with, one is about
-      the caller's own company, and the ENDPOINT keeps to it;
+      the caller's own company, so the caller needs one, and the ENDPOINT keeps to it;
     * ``catalogue_reads`` — templates anybody signed in may ``GET``: what the build ships, with
       nothing of a company in it;
-    * ``body_scoped`` — templates that name the company in the body, where a guard cannot read it.
-      The ENDPOINT compares it with the caller's;
+    * ``body_scoped`` — templates that name the company in the body, open to somebody of that company.
+      The call must bring what the body names (:attr:`RouteCall.body_tenants`), and one that names
+      none is refused. A route that names it in its path AND in its body belongs here as well;
     * ``query_scoped`` — templates that name it in the query, open to somebody of that company. A
-      request that names more than one is about none;
+      request that names none is refused;
     * ``open_reads`` — reads of a company that need no administrator of it. Every other read, and
       every write, asks for one.
     """
@@ -172,6 +180,10 @@ class AccessGuard:
     def roles(self) -> LoginRoles:
         return self._roles
 
+    @property
+    def routes(self) -> RouteTable:
+        return self._routes
+
     def is_login(self, principal: Any) -> bool:
         """Is there a login behind this principal, to be read again? The service key and the per-call
         credentials have none. Anything else is taken for one, a principal that does not say what it
@@ -213,41 +225,55 @@ class AccessGuard:
     def authorize(self, principal: Principal, call: RouteCall) -> Principal:
         """``principal``, when it may make ``call``. Otherwise ``403``."""
         known = principal.credential in (CREDENTIAL_JWT, CREDENTIAL_MASTER_KEY)
+        settled = False
         for door in self._doors:
             if principal.credential == door.credential:
                 known = True
                 covered, settled = self._ask(door, principal, call)
                 if not covered:
                     raise self._forbidden("call", principal, call, door.refusal)
-                if settled:
-                    return principal
         if not known:
             raise self._forbidden("credential", principal, call, "forbidden: unknown credential")
 
         everywhere = principal.is_global_admin is True
         about_a_tenant = self._routes.about_a_tenant(call.template)
         about_the_caller = self._routes.about_the_caller(call.template)
-        if about_a_tenant:
-            if not (everywhere or _is_own(principal, call.path_tenant)):
-                raise self._forbidden("tenant", principal, call, "forbidden: outside tenant scope")
-        elif about_the_caller:
-            pass                                    # the endpoint keeps to the caller's company
+        # The first question, before any list and whoever minted the credential: no company but the
+        # caller's own is named, and where the route is about one it is named.
+        if not everywhere and not self._keeps_to_its_own(principal, call, about_a_tenant,
+                                                         about_the_caller):
+            raise self._forbidden("tenant", principal, call, "forbidden: outside tenant scope")
+        if settled:
+            return principal
+        if about_a_tenant or about_the_caller:
+            pass
         elif call.method == "GET" and call.template in self._routes.catalogue_reads:
             pass
-        elif call.template in self._routes.body_scoped:
-            pass                                    # the endpoint compares the body's company
-        elif not everywhere:
-            # By template and never by the mere presence of a company in the query: adding one's own
-            # to the address must not open a route whose PATH is about another.
-            own = bool(call.query_tenants) and all(_is_own(principal, t) for t in call.query_tenants)
-            if not (own and call.template in self._routes.query_scoped):
-                raise self._forbidden("global", principal, call, "forbidden: global-admin required")
+        elif not everywhere and call.template not in (
+                self._routes.body_scoped | self._routes.query_scoped):
+            # By template and never by the mere presence of a company in the request: adding one's own
+            # to the address must not open a route that is in no list.
+            raise self._forbidden("global", principal, call, "forbidden: global-admin required")
         # Which company was the first question. What the caller may do there is the second.
         if call.method not in SAFE_METHODS or (
                 (about_a_tenant or about_the_caller) and call.template not in self._routes.open_reads):
             tenant_id = call.path_tenant if about_a_tenant else principal.tenant_id
             self.require_tenant_admin(principal, tenant_id, call)
         return principal
+
+    def _keeps_to_its_own(self, principal: Principal, call: RouteCall, about_a_tenant: bool,
+                          about_the_caller: bool) -> bool:
+        """Is every company of ``call`` the principal's own? One that is not, or that nobody can
+        read, says no, and so does a route that is about a company when the call names none."""
+        if not all(_is_own(principal, tenant_id) for tenant_id in call.tenants):
+            return False
+        if call.template in self._routes.body_scoped and not call.body_tenants:
+            return False
+        if about_a_tenant:
+            return call.path_tenant is not None
+        if about_the_caller:
+            return _is_own(principal, principal.tenant_id)
+        return call.template not in self._routes.query_scoped or bool(call.query_tenants)
 
     def require_tenant_admin(self, principal: Any, tenant_id: Optional[str],
                              call: Optional[RouteCall] = None) -> None:

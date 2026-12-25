@@ -6,7 +6,8 @@ cogno_aegis.principals.fastapi_auth — the guard as FastAPI dependencies.
 * :func:`require_active_login` — reads the login behind the token again.
 
 They compose (``require_tenant_admin(require_active_login(auth, …), …)``) and FastAPI resolves each
-once per request. A dependency of a router runs before the endpoint and before the body is read.
+once per request. A dependency of a router runs before the endpoint. It reads the body of a route of
+``body_scoped`` and of no other, after the credential, and the endpoint can read it again.
 
 Needs the ``fastapi`` extra. The import is inside each function, so this module loads without it.
 """
@@ -14,7 +15,9 @@ Needs the ``fastapi`` extra. The import is inside each function, so this module 
 # No `from __future__ import annotations` here: FastAPI reads the annotations of the dependencies
 # below, and the names in them are imported inside the functions.
 
-from typing import Any, Awaitable, Callable, Optional
+import json
+from dataclasses import replace
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from cogno_aegis.principals.errors import AccessRefused, MissingPackageError
 from cogno_aegis.principals.guard import AccessGuard, RouteCall
@@ -39,12 +42,34 @@ def _answer(refused: AccessRefused) -> Exception:
 
 def route_call(request: Any, *, tenant_param: str = "tenant_id") -> RouteCall:
     """What a guard asks about ``request``: its method, the template of the route that answers it
-    and the companies under ``tenant_param``. No route is the empty template, which is in no list."""
+    and the companies under ``tenant_param`` in the path and in the query, each time it is repeated.
+    No route is the empty template, which is in no list. A company the route calls by another name is
+    not seen here. For the body, :func:`body_tenants`."""
     in_path = request.path_params.get(tenant_param)
     return RouteCall(method=request.method,
                      template=getattr(request.scope.get("route"), "path", "") or "",
                      path_tenant=None if in_path is None else str(in_path),
                      query_tenants=tuple(request.query_params.getlist(tenant_param)))
+
+
+async def body_tenants(request: Any, *, tenant_param: str = "tenant_id") -> Optional[Tuple[str, ...]]:
+    """The companies the JSON body of ``request`` names under ``tenant_param``: at every depth, and
+    each one of a name that is repeated, because a parser keeps only the last. ``None`` when the body
+    is not a JSON object that names one at its top, or one of them is not text."""
+    found: List[Any] = []
+
+    def _object(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        found.extend(value for name, value in pairs if name == tenant_param)
+        return dict(pairs)
+
+    try:
+        document = json.loads(await request.body(), object_pairs_hook=_object)
+    except Exception:  # noqa: BLE001 — a form, a body cut short, a depth nobody can read
+        return None
+    if (not isinstance(document, dict) or tenant_param not in document
+            or any(not isinstance(tenant_id, str) for tenant_id in found)):
+        return None
+    return tuple(found)
 
 
 def make_access_dependency(guard: AccessGuard, *, tenant_param: str = "tenant_id") -> AccessDependency:
@@ -65,8 +90,11 @@ def make_access_dependency(guard: AccessGuard, *, tenant_param: str = "tenant_id
 
     async def _guard(request: Request,
                      principal: Principal = Depends(_authenticate)) -> Principal:
+        call = route_call(request, tenant_param=tenant_param)
+        if call.template in guard.routes.body_scoped:
+            call = replace(call, body_tenants=await body_tenants(request, tenant_param=tenant_param))
         try:
-            return guard.authorize(principal, route_call(request, tenant_param=tenant_param))
+            return guard.authorize(principal, call)
         except AccessRefused as refused:
             raise _answer(refused) from None
 

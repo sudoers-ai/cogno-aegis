@@ -17,6 +17,7 @@ from cogno_aegis.principals import (
     TokenRefused,
 )
 from cogno_aegis.principals.fastapi_auth import (
+    body_tenants,
     make_access_dependency,
     require_active_login,
     require_tenant_admin,
@@ -117,7 +118,82 @@ def test_the_company_and_the_role(rig):
 def test_every_company_of_the_query_counts(rig):
     assert rig.ask("GET", "/v1/models?tenant_id=acorn", "clerk")[0] == 200
     for query in ("", "?tenant_id=birch", "?tenant_id=birch&tenant_id=acorn", "?tenant_id=acorn&tenant_id=birch"):
-        assert rig.ask("GET", "/v1/models" + query, "clerk")[0] == 403
+        assert rig.ask("GET", "/v1/models" + query, "clerk") == (403, "forbidden: outside tenant scope", None)
+
+
+def test_the_path_and_the_query_have_to_agree(rig):
+    for path in ("/v1/company/acorn/people?tenant_id=birch", "/v1/company/acorn/usage?tenant_id=acorn&tenant_id=birch",
+                 "/v1/company/birch/people?tenant_id=acorn", "/v1/company/acorn%20/people", "/v1/company/Acorn/people",
+                 "/v1/company/acorn/people?tenant_id="):
+        for method in ("GET", "POST"):
+            assert rig.ask(method, path, "owner") == (403, "forbidden: outside tenant scope", None)
+    assert rig.ask("GET", "/v1/company/acorn/people?tenant_id=acorn", "owner")[0] == 200
+    assert rig.ask("GET", "/v1/company/acorn/people?tenant_id=birch", KEY)[0] == 200
+
+
+CHECKOUT = "/v1/checkout"
+
+
+@pytest.mark.parametrize("read", ["parsed", "raw", "nothing"])
+def test_the_body_names_the_callers_company_or_the_call_is_refused(read):
+    guard = AccessGuard(roles=LoginRoles(admin="OWNER", platform=frozenset({"OPERATOR"})), service_key=KEY,
+                        tokens=Tokens(), routes=RouteTable(body_scoped=frozenset({CHECKOUT})))
+    app, served = FastAPI(), []
+
+    async def parsed(body: dict):
+        served.append(body["tenant_id"])
+
+    async def raw(request: Request):
+        served.append((await request.json())["tenant_id"])
+
+    async def nothing():
+        served.append("acorn")
+
+    app.add_api_route(CHECKOUT, {"parsed": parsed, "raw": raw, "nothing": nothing}[read], methods=["POST"],
+                      dependencies=[Depends(make_access_dependency(guard))])
+    client = TestClient(app)
+
+    def ask(body, token="owner"):
+        return client.post(CHECKOUT, content=body, headers={"Authorization": f"Bearer {token}",
+                                                            "Content-Type": "application/json"}).status_code
+
+    assert ask('{"tenant_id": "acorn", "plan": 2}') == 200 and served == ["acorn"]
+    assert ask('{"tenant_id": "acorn", "lines": [{"tenant_id": "acorn"}]}') == 200
+    for body in ('{"tenant_id": "birch"}', '{"tenant_id": "birch", "tenant_id": "acorn"}',
+                 '{"tenant_id": "acorn", "tenant_id": "birch"}', '{"tenant_id": "acorn", "lines": [{"tenant_id": "birch"}]}',
+                 '{"tenant_id": ""}', '{"tenant_id": null}', '{"tenant_id": ["acorn"]}', '{"tenant_id": 7}',
+                 '{"Tenant_id": "acorn"}', '{"plan": {"tenant_id": "acorn"}}', "{}"):
+        assert ask(body) == 403
+    assert client.post(CHECKOUT + "?tenant_id=birch", json={"tenant_id": "acorn"},
+                       headers={"Authorization": "Bearer owner"}).status_code == 403
+    assert ask('{"tenant_id": "acorn"}', "clerk") == 403 and ask('{"tenant_id": "acorn"}', "forged") == 401
+    assert served == ["acorn", "acorn"]
+    assert ask('{"tenant_id": "birch"}', KEY) == 200
+
+
+class Sent:
+    """A request with a body, or one whose body cannot be read."""
+
+    def __init__(self, sent):
+        self.sent = sent
+
+    async def body(self):
+        if isinstance(self.sent, Exception):
+            raise self.sent
+        return self.sent
+
+
+@pytest.mark.parametrize("sent", [b"", b"tenant_id=acorn", b"[]", b'[{"tenant_id": "acorn"}]', b'"tenant_id"', b"null",
+                                  b'{"tenant_id": "acorn"', b"\xff\xfe", b"[" * 100_000, RuntimeError("consumed")],
+                         ids=["empty", "a form", "a list", "a list of objects", "text", "null", "cut short", "bytes",
+                              "too deep", "unreadable"])
+async def test_a_body_that_says_nothing_is_not_an_empty_answer(sent):
+    assert await body_tenants(Sent(sent)) is None
+
+
+async def test_the_companies_of_a_body():
+    assert await body_tenants(Sent(b'{"firm": "acorn", "x": [{"firm": "birch"}], "firm": "cedar"}'),
+                              tenant_param="firm") == ("birch", "acorn", "cedar")
 
 
 def test_a_router_whose_reads_need_the_administrator(rig):

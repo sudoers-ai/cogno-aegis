@@ -176,7 +176,7 @@ def test_a_route_in_no_list_is_the_platforms(template):
 def test_the_callers_own_routes():
     for template in (MEMBERS, MEMBER):
         assert scope_of(OWNER, call("GET", template)) is None and scope_of(OWNER, call("DELETE", template)) is None
-        assert scope_of(HOMELESS, call("GET", template)) == "role"
+        assert scope_of(HOMELESS, call("GET", template)) == "tenant"
 
 
 def test_the_catalogue_is_read_and_not_written():
@@ -185,18 +185,25 @@ def test_the_catalogue_is_read_and_not_written():
         assert scope_of(OWNER, call(method, CATALOGUE)) == "global"
 
 
-def test_a_company_in_the_body_is_left_to_the_endpoint_and_the_role_is_not():
-    assert scope_of(OWNER, call("POST", CHECKOUT)) is None and scope_of(CLERK, call("GET", CHECKOUT)) is None
-    assert scope_of(CLERK, call("POST", CHECKOUT)) == scope_of(HOMELESS, call("POST", CHECKOUT)) == "role"
+def test_a_company_in_the_body_is_the_callers_and_the_role_is_asked_too():
+    def checkout(method, *body):
+        return RouteCall(method, CHECKOUT, body_tenants=body)
+
+    assert scope_of(OWNER, checkout("POST", "acorn")) is None and scope_of(CLERK, checkout("GET", "acorn")) is None
+    assert scope_of(CLERK, checkout("POST", "acorn")) == "role"
+    for body in ((), ("birch",), ("acorn", "birch"), ("",)):
+        assert scope_of(OWNER, checkout("POST", *body)) == scope_of(HOMELESS, checkout("POST", *body)) == "tenant"
+    assert scope_of(OWNER, call("POST", CHECKOUT)) == "tenant" and scope_of(OPERATOR, call("POST", CHECKOUT)) is None
 
 
 def test_a_company_in_the_query_opens_only_the_listed_routes():
     assert scope_of(CLERK, call("GET", MODELS, None, "acorn")) is None
     assert scope_of(CLERK, call("POST", MODELS, None, "acorn")) == "role"
     for asked in ((), ("birch",), ("",), ("birch", "acorn"), ("acorn", "birch")):
-        assert scope_of(OWNER, call("GET", MODELS, None, *asked)) == "global"
-    assert scope_of(HOMELESS, call("GET", MODELS, None, "")) == "global"
-    assert scope_of(OWNER, call("DELETE", COMPANIES, "birch", "acorn")) == "global"
+        assert scope_of(OWNER, call("GET", MODELS, None, *asked)) == "tenant"
+    assert scope_of(HOMELESS, call("GET", MODELS, None, "")) == "tenant"
+    assert scope_of(OWNER, call("DELETE", COMPANIES, "acorn", "acorn")) == "global"
+    assert scope_of(OWNER, call("DELETE", COMPANIES, "birch", "acorn")) == "tenant"
 
 
 def test_an_empty_table_opens_nothing():
@@ -351,3 +358,4 @@ def test_a_token_verifier_alone_is_enough_and_a_closed_guard_takes_none():
 def test_every_company_a_request_names():
     assert call("GET", PEOPLE, "acorn", "birch", "acorn").tenants == ("birch", "acorn", "acorn")
     assert call("GET", MODELS, None, "birch").tenants == ("birch",) and call("GET", MODELS).tenants == ()
+    assert RouteCall("POST", CHECKOUT, "a", ("b",), ("c", "d")).tenants == ("b", "a", "c", "d")
