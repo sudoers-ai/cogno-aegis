@@ -50,6 +50,12 @@ class FakeRedis:
         item = self._live(key)
         return None if item is None else item[0]
 
+    async def getdel(self, key):
+        await asyncio.sleep(0)
+        item = self._live(key)
+        self._kept.pop(key, None)
+        return None if item is None else item[0]
+
     async def delete(self, key):
         self._kept.pop(key, None)
 

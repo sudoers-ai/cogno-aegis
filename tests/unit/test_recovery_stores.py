@@ -1,6 +1,8 @@
 """The key/value stores behind the recovery flows: TTL, single steps, bounded memory."""
 
 import asyncio
+import threading
+import time
 
 import pytest
 from recovery_doubles import Clock, FakeRedis
@@ -39,6 +41,43 @@ async def test_add_writes_only_where_nothing_lives(store, clock):
 async def test_two_adds_together_write_once(store):
     assert sorted(await asyncio.gather(*(store.add("k", str(n), 30) for n in range(5)))) == [
         False, False, False, False, True]
+
+
+async def test_a_value_is_taken_by_one_caller(store, clock):
+    await store.set("k", "v", 30)
+    got = await asyncio.gather(*(store.take("k") for _ in range(9)))
+    assert sorted(got, key=str) == [None] * 8 + ["v"] and await store.exists("k") is False
+    assert await store.add("k", "again", 30) is True and await store.take("other") is None
+    clock.now += 30
+    assert await store.take("k") is None
+
+
+@pytest.mark.parametrize("call,args,once", [
+    ("take", (), "1"), ("add", ("1", 30), True), ("incr", (30,), 2)], ids=["take", "add", "incr"])
+def test_threads_that_share_the_memory_store_take_turns(call, args, once):
+    """The clock is read inside each step, and lets the other threads run."""
+    now = [5_000.0]
+
+    def clock():
+        time.sleep(0.002)
+        return now[0]
+
+    store, got = ProcessMemoryStore(clock=clock), []
+    asyncio.run(store.set("k", "1", 30))
+    if call == "add":
+        now[0] += 30                                                # what was there has ended
+    begin = threading.Barrier(6)
+
+    def one():
+        begin.wait()
+        got.append(asyncio.run(getattr(store, call)("k", *args)))
+
+    threads = [threading.Thread(target=one) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(got) == 6 and got.count(once) == 1
 
 
 async def test_delete_forgets_and_an_absent_key_is_no_error(store):

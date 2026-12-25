@@ -17,6 +17,9 @@ The code itself — made, sent, compared, spent — belongs to the host's code s
   ``count_seconds``, a mailbox and a company so many codes, and no new hold, new code or new person
   gives one back. Each is counted BEFORE it is used, in one step, so tries in flight together cannot
   all read a count none of them has raised.
+* **One right answer is granted once.** Whoever sent it takes the hold out of the store, in one
+  step, BEFORE the host is asked to give anything: of right answers in flight together one is
+  ``GRANTED``, however the code service compares them.
 * **An answer is an outcome, not a sentence.** The host says it in its own words. ``LOCKED`` is
   answered without asking whether the code was right.
 """
@@ -195,7 +198,16 @@ class CodeHoldStore:
     async def get(self, tenant_id: str, identity_id: str) -> Optional[CodeHold]:
         """The person's open hold in this company, or ``None``. A record that cannot be read is no
         hold: nobody is let in by it."""
-        raw = await self._store.get(self._key(tenant_id, identity_id))
+        return self._read(await self._store.get(self._key(tenant_id, identity_id)),
+                          tenant_id, identity_id)
+
+    async def take(self, hold: CodeHold) -> bool:
+        """End ``hold``, in one step; was it still the open one, and is this the caller that ended
+        it? Of many callers one is told ``True``."""
+        key = self._key(hold.tenant_id, hold.identity_id)
+        return self._read(await self._store.take(key), hold.tenant_id, hold.identity_id) == hold
+
+    def _read(self, raw: Any, tenant_id: str, identity_id: str) -> Optional[CodeHold]:
         if not raw:
             return None
         try:
@@ -308,7 +320,10 @@ async def answer_code_hold(hold: CodeHold, text: Any, *, store: CodeHoldStore, c
                            rules: CodeHoldRules, on_verified: OnVerified,
                            sender: Any = None) -> CodeOutcome:
     """Read one message of a person whose hold is open: ``hold`` is what ``store.get`` answered. One
-    whose time ended since then is ``WRONG`` whatever the message says."""
+    whose time ended since then is ``WRONG`` whatever the message says.
+
+    The hold ends before ``on_verified`` is asked, so one that raises leaves no hold: the person
+    begins again."""
     view = rules.codes_of(codes, hold)
     if not store.is_live(hold):
         return CodeOutcome.WRONG
@@ -326,8 +341,9 @@ async def answer_code_hold(hold: CodeHold, text: Any, *, store: CodeHoldStore, c
     # Digits of other scripts are counted like any wrong code and never reach a comparison.
     if not digits.isascii() or await view.verify(hold.email, digits) is not True:
         return CodeOutcome.WRONG
+    if not await store.take(hold):
+        return CodeOutcome.WRONG
     given = await on_verified(hold.identity_id, hold.tenant_id) is True
-    await store.clear(hold.tenant_id, hold.identity_id)
     return CodeOutcome.GRANTED if given else CodeOutcome.NOT_GRANTED
 
 

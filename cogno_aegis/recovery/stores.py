@@ -2,8 +2,8 @@
 cogno_aegis.recovery.stores — the key/value store with a TTL that the flows keep their state in.
 
 ``KeyValueStore`` is the protocol: five calls a one-time-code service usually asks for already
-(``set``/``get``/``delete``/``incr``/``exists``) and one more, ``add``, that writes only where
-nothing is. Two implementations:
+(``set``/``get``/``delete``/``incr``/``exists``), ``add``, that writes only where nothing is, and
+``take``, that gives a value to one caller only. Two implementations:
 
 * ``RedisKeyValueStore`` — shared by every worker of a deployment. The client is the host's; this
   library has no dependency on a Redis package and never sees a connection string.
@@ -14,6 +14,7 @@ nothing is. Two implementations:
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any, Callable, Optional, Protocol, runtime_checkable
 
@@ -33,6 +34,11 @@ class KeyValueStore(Protocol):
 
     async def get(self, key: str) -> Optional[str]: ...
 
+    async def take(self, key: str) -> Optional[str]:
+        """The live value, gone from the store in the SAME step: of many callers at once, one has
+        it and the others have ``None``. What may be done once is done by whoever took it."""
+        ...
+
     async def delete(self, key: str) -> None: ...
 
     async def incr(self, key: str, ttl_seconds: int) -> int:
@@ -44,7 +50,8 @@ class KeyValueStore(Protocol):
 
 
 class ProcessMemoryStore:
-    """A ``KeyValueStore`` in this process's memory: tests, development, a single process.
+    """A ``KeyValueStore`` in this process's memory: tests, development, a single process, whose
+    threads may share it: each call is one step under a lock.
 
     ``max_keys`` bounds it. When it is full of live keys a write raises ``StoreFullError``."""
 
@@ -53,6 +60,7 @@ class ProcessMemoryStore:
         self._clock = clock
         self._max_keys = positive_int(max_keys, "max_keys")
         self._kept: "dict[str, tuple[str, float]]" = {}
+        self._lock = threading.Lock()
 
     def __repr__(self) -> str:
         return f"ProcessMemoryStore(keys={len(self._kept)})"
@@ -76,37 +84,52 @@ class ProcessMemoryStore:
         return self._clock() + positive_number(ttl_seconds, "ttl_seconds")
 
     async def set(self, key: str, value: str, ttl_seconds: int) -> None:
-        self._write(key, value, self._ends(ttl_seconds))
+        ends = self._ends(ttl_seconds)
+        with self._lock:
+            self._write(key, value, ends)
 
     async def add(self, key: str, value: str, ttl_seconds: int) -> bool:
         ends = self._ends(ttl_seconds)
-        if self._live(key) is not None:
-            return False
-        self._write(key, value, ends)
-        return True
+        with self._lock:
+            if self._live(key) is not None:
+                return False
+            self._write(key, value, ends)
+            return True
 
     async def get(self, key: str) -> Optional[str]:
-        item = self._live(key)
+        with self._lock:
+            item = self._live(key)
+        return None if item is None else item[0]
+
+    async def take(self, key: str) -> Optional[str]:
+        with self._lock:
+            item = self._live(key)
+            self._kept.pop(key, None)
         return None if item is None else item[0]
 
     async def delete(self, key: str) -> None:
-        self._kept.pop(key, None)
+        with self._lock:
+            self._kept.pop(key, None)
 
     async def incr(self, key: str, ttl_seconds: int) -> int:
-        ends, item = self._ends(ttl_seconds), self._live(key)
-        count = 1 if item is None else int(item[0]) + 1
-        self._write(key, str(count), ends if item is None else item[1])
+        ends = self._ends(ttl_seconds)
+        with self._lock:
+            item = self._live(key)
+            count = 1 if item is None else int(item[0]) + 1
+            self._write(key, str(count), ends if item is None else item[1])
         return count
 
     async def exists(self, key: str) -> bool:
-        return self._live(key) is not None
+        with self._lock:
+            return self._live(key) is not None
 
 
 class RedisKeyValueStore:
     """A ``KeyValueStore`` in Redis, shared across workers.
 
     ``client`` is a ``redis.asyncio`` client made with ``decode_responses=True``. ``prefix`` begins
-    every key and is required: two stores with one prefix read each other's keys."""
+    every key and is required: two stores with one prefix read each other's keys. ``take`` is
+    ``GETDEL``, which Redis has from 6.2 on."""
 
     def __init__(self, client: Any, *, prefix: str) -> None:
         if client is None:
@@ -127,6 +150,9 @@ class RedisKeyValueStore:
 
     async def get(self, key: str) -> Optional[str]:
         return await self._r.get(self._prefix + key)
+
+    async def take(self, key: str) -> Optional[str]:
+        return await self._r.getdel(self._prefix + key)
 
     async def delete(self, key: str) -> None:
         await self._r.delete(self._prefix + key)

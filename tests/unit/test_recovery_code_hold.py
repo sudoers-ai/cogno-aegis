@@ -310,6 +310,50 @@ async def test_tries_in_flight_together_on_two_workers_do_not_pass_the_limit():
     assert len(world.codes.asked) == 3
 
 
+class Generous(Codes):
+    """A service that looks, thinks, and only then spends: right answers together all pass."""
+
+    async def verify(self, email, code):
+        kept = await self.store.get(f"code:{email}")
+        for _ in range(9):
+            await asyncio.sleep(0)
+        await self.store.delete(f"code:{email}")
+        return kept == code
+
+
+async def test_right_answers_in_flight_together_are_granted_once(world):
+    world.codes = Generous(world.kv)
+    world.rules = replace(world.rules, max_tries=5)
+    workers = [world.worker(), world.worker()]
+    await world.start()
+    got = await asyncio.gather(*(world.say(world.code, holds=workers[n % 2]) for n in range(5)))
+    assert sorted(got) == [CodeOutcome.GRANTED] + [CodeOutcome.WRONG] * 4
+    assert world.given == [("acme", "v1")] and await world.holds.get("acme", "v1") is None
+
+
+async def test_the_hold_is_over_before_the_host_gives_anything(world):
+    async def on_verified(identity_id, tenant_id):
+        assert await world.holds.get(tenant_id, identity_id) is None
+        raise ConnectionError
+
+    await world.start()
+    hold = await world.holds.get("acme", "v1")
+    with pytest.raises(ConnectionError):
+        await answer_code_hold(hold, world.code, store=world.holds, codes=world.codes,
+                               rules=world.rules, on_verified=on_verified)
+    assert await world.start() is CodeOutcome.SENT                  # the person begins again
+
+
+async def test_an_answer_to_a_hold_that_another_one_replaced_is_granted_nothing(world):
+    await world.start()
+    first, code = await world.holds.get("acme", "v1"), world.code
+    await world.holds.open(replace(first, email="bia@a.example"), replace_live=True)
+    assert await answer_code_hold(first, code, store=world.holds, codes=world.codes,
+                                  rules=world.rules, on_verified=world.on_verified) is (
+        CodeOutcome.WRONG)
+    assert world.given == []
+
+
 async def test_two_messages_together_open_one_hold_and_send_one_code():
     world = World()
     got = await asyncio.gather(world.start(), world.start())
