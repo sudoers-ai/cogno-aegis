@@ -257,6 +257,16 @@ browser is, so do not open a session from it. No ID token is read, so there is n
 verified e-mail and no hosted-domain (`hd`) check; and there is no PKCE, because the code is
 exchanged by a server that holds the client's secret.
 
+**One OAuth client for several companies is weaker than one for each.** A code is good only with the
+client it was issued to, so with a client per company a stolen one opens nothing elsewhere. When the
+companies share a client, whoever gets hold of a code before it is exchanged (from a log, a browser's
+history, an analytics script on the callback page) can show it in the callback of *another* company,
+with a `state` of their own, and that company receives the grant. The `state` proves who began the flow
+that comes back, not whose code comes with it; PKCE would tie the two together, and it is not here. If
+you share one all the same: exchange the code as soon as it arrives, since it is good once; keep the
+query string of the callback out of logs, analytics and `Referer`; and let the callback redirect at once
+to a page without it.
+
 ```python
 from cogno_aegis import generate_secret
 from cogno_aegis.oauth import (
@@ -346,6 +356,13 @@ app.add_middleware(
   guard inside a mount takes the paths with the prefix of the mount (`/t/{tenant}/metrics`) or without
   it. A parameter stands for any one segment, one of the prefix too, so under a `root_path` a list
   that begins with one guards more: `/{tenant}/debug` is then `/debug` as well.
+- **A proxy that cuts the prefix** (`/served/open` leaves it as `/open`) needs a server that puts it
+  back. With `FastAPI(root_path="/served")` alone, the application says it is under a prefix that its
+  requests do not have, and an application mounted in it may then read a path from its beginning; the
+  guard covers that reading too, and refuses a few open paths. Where `/rooms/{room}/turn` is guarded,
+  the room `/rooms/turn` reads 404. Nothing guarded opens. Give the prefix to the server instead
+  (`uvicorn --root-path /served`, which writes it in the path as well), or let the proxy pass the path
+  on whole. Write it with no slash at the end.
 - A path that could not be guarded raises `ValueError` when it is given, and so do an empty list and,
   in `added_paths`, a plugin that added nothing, a list that is not a copy, and a new route with no
   path of its own (a router included whole, a host): list its paths yourself. Call it only when the

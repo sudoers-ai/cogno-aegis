@@ -5,7 +5,8 @@ cogno_aegis.oauth — a tenant's OAuth grant: asked for, kept encrypted, read ba
 read or write there, and nothing about who the person at the browser is. What a login needs and a
 grant does not is left out on purpose: no ID token is read, so there is no ``nonce``, no verified
 e-mail and no hosted-domain (``hd``) check. There is no PKCE either: the code is exchanged by a
-server that holds the client's secret.
+server that holds the client's secret. Where several tenants share one client, nothing here ties a code
+to the tenant that asked for it; the integration guide says what that means.
 
 Four pieces a host puts together, none of which decides what the product asks for:
 

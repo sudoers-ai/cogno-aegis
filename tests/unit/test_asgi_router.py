@@ -273,6 +273,20 @@ OUTSIDE = b"outside"
 PRIVATE = ["/files/private.txt", "/files/in/private.txt"]
 
 
+async def test_a_proxy_that_cuts_the_prefix_closes_a_few_open_paths_and_opens_none():
+    """What the guide says to configure, and what it costs not to."""
+    routes = [Route("/rooms/{room}/turn", _says(HIDDEN)), Route("/rooms/{room}", _says(OPEN))]
+    own, plain = _Rooted(Starlette(routes=routes), "/served"), Starlette(routes=routes)
+    listed = ["/rooms/{room}/turn"]
+    cut, put_back = (InternalOnlyMiddleware(app, paths=listed) for app in (own, plain))
+    assert (await _get(own, "/rooms/turn"))[2] == OPEN       # the application says /served, the path not
+    assert (await _get(cut, "/rooms/turn"))[0] == 404
+    assert (await _get(cut, "/rooms/9"))[2] == (await _get(cut, "/served/rooms/turn"))[2] == OPEN
+    assert (await _get(put_back, "/served/rooms/turn", "/served"))[2] == OPEN      # as the server does it
+    for app, path, root in ((cut, "/rooms/9/turn", ""), (put_back, "/served/rooms/9/turn", "/served")):
+        assert (await _get(app, path, root))[0] == 404
+
+
 @pytest.mark.parametrize("path", ["/files/./private.txt", "/files//private.txt", "/files/private.txt/",
                                   "/files/.//./private.txt"])
 async def test_a_file_under_a_mount_is_guarded_however_its_folder_resolves_it(tmp_path, path):
