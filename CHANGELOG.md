@@ -65,14 +65,18 @@
   characters and NULs. The route guards warn when they are built with one, and
   `InternalOnlyMiddleware` also when `local_without_key` is on.
 
-### Changed
+### Breaking
 
-- **A blank secret signs nothing, verifies nothing and matches nothing.** `hmac_verify` used to accept a
-  signature made with the empty key, which anybody can make, when the secret it was given was empty (or
-  NULs, which HMAC reads as the same key), and one made with the same blanks when it was only spaces;
-  `compare_secret("", "")` was `True`. Both now answer `False`, and `hmac_sign` raises `ValueError`. What
-  a caller must not assume: an application that relied on an empty secret meaning "no check" now gets a
-  refusal, and has to make that decision itself, before it asks. Every other secret behaves as before.
+- **A blank secret signs nothing, verifies nothing and matches nothing.** Blank is empty, or nothing but
+  whitespace, zero-width characters and NULs (`is_blank_secret`).
+  - Accepted before, refused now: `hmac_verify` answered `True` to a signature made with the blank it was
+    given, and anybody can make one with the empty key (which a key of NULs is too, to HMAC);
+    `compare_secret` answered `True` to two equal blanks, `compare_secret("", "")` among them. Both
+    answer `False`. `hmac_sign` signed with a blank and now raises `ValueError`.
+  - Who is affected: only a deployment whose secret was left blank, or holds only whitespace or the
+    like. Every other secret signs, verifies and matches byte for byte as before.
+  - What to do: set the secret. An application that relied on an empty secret meaning "no check" now
+    gets a refusal, and has to make that decision itself, before it asks.
 
 ## 0.1.1 — 2026-11-11
 
