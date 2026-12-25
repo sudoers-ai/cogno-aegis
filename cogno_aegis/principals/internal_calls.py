@@ -18,6 +18,7 @@ about to make, sends it as the bearer token and revokes it when the call returns
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import threading
 import time
@@ -37,6 +38,8 @@ MAX_CALL_TTL_S = 600.0
 #: How many can be live at once in one registry.
 MAX_LIVE_CALLS = 10_000
 
+#: A path with one parameter in it.
+_FRAGMENT = re.compile(r"/[^{}]*\{[^{}]+\}[^{}]*")
 _NO_ROUTES: FrozenSet[Tuple[str, str]] = frozenset()
 
 
@@ -112,12 +115,13 @@ class CallCredentials:
 
 @dataclass(frozen=True, eq=False)
 class CallPolicy:
-    """Which calls a credential can name. Everything is a list of the host's; an empty policy lets
-    the administrator read the routes that name a company, and nobody else anything.
+    """Which calls a credential can name. Everything is a list of the host's; a policy with no list
+    lets the administrator read the routes that name a company, and nobody else anything.
 
     * ``roles`` — the host's roles. ``roles.admin`` is the one role with a rule of its own;
+    * ``tenant_fragment`` — a template that contains it names the company in its path. It is the
+      host's to say, with the parameter in it (``"/company/{tenant_id}"``);
     * ``methods`` — the methods of an administrator's call. ``GET`` alone unless the host says more;
-    * ``tenant_fragment`` — a template that contains it names the company in its path;
     * ``query_tenant_routes`` — templates that name it in the query;
     * ``tenantless_routes`` — templates that belong to no company and may be READ all the same: a
       closed list, so a route that names no company cannot be opened by forgetting to say so;
@@ -128,8 +132,8 @@ class CallPolicy:
     """
 
     roles: RoleSet
+    tenant_fragment: str
     methods: Collection[str] = frozenset({"GET"})
-    tenant_fragment: str = "/tenant/{tenant_id}"
     query_tenant_routes: Collection[str] = frozenset()
     tenantless_routes: Collection[str] = frozenset()
     listed: Mapping[str, Collection[Tuple[str, str]]] = field(default_factory=dict)
@@ -140,8 +144,8 @@ class CallPolicy:
             if isinstance(getattr(self, name), (str, bytes)):
                 raise TypeError(f"{name} must be a list, not one string")
             object.__setattr__(self, name, frozenset(getattr(self, name)))
-        if "{" not in self.tenant_fragment or "}" not in self.tenant_fragment:
-            raise ValueError("tenant_fragment must hold the parameter that names the company")
+        if not isinstance(self.tenant_fragment, str) or not _FRAGMENT.fullmatch(self.tenant_fragment):
+            raise ValueError("tenant_fragment must be a path with the parameter that names the company")
         listed = {role: frozenset(calls) for role, calls in self.listed.items()}
         if any(role not in self.roles.staff or role == self.roles.admin for role in listed):
             raise ValueError("only a role of the staff other than the administrator has a list")

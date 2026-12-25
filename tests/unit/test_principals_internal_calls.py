@@ -21,8 +21,8 @@ from cogno_aegis.principals import (
 
 ROLES = RoleSet(names=("VISITOR", "CLERK", "MANAGER", "OWNER"), least="VISITOR", admin="OWNER",
                 aliases={"MANAGER": "OWNER"})
-PEOPLE = "/v1/tenant/{tenant_id}/people"
-SALES = "/v1/tenant/{tenant_id}/sales"
+PEOPLE = "/v1/company/{tenant_id}/people"
+SALES = "/v1/company/{tenant_id}/sales"
 CHANNEL = "/v1/lines/{tenant_id}/status"
 MODELS = "/v1/models"
 PLANS = "/v1/plans"
@@ -30,7 +30,8 @@ USERS = "/v1/users"
 
 
 def policy(**options):
-    return CallPolicy(**{**dict(roles=ROLES, methods={"GET", "POST"}, query_tenant_routes={MODELS},
+    return CallPolicy(**{**dict(roles=ROLES, tenant_fragment="/company/{tenant_id}",
+                                methods={"GET", "POST"}, query_tenant_routes={MODELS},
                                 tenantless_routes={PLANS}, listed={"MANAGER": {("GET", SALES)}}), **options})
 
 
@@ -198,11 +199,20 @@ def test_a_role_with_no_list_names_nothing(role):
 
 
 def test_a_policy_nobody_filled_in_is_for_reading():
-    bare = CallPolicy(roles=ROLES)
+    bare = CallPolicy(roles=ROLES, tenant_fragment="/company/{tenant_id}")
     assert bare.is_open("OWNER", "GET", PEOPLE)
     for method, template in (("POST", PEOPLE), ("GET", MODELS), ("GET", PLANS)):
         assert not bare.is_open("OWNER", method, template)
     assert not bare.is_open("MANAGER", "GET", SALES)
+
+
+def test_the_host_says_how_its_routes_name_the_company():
+    with pytest.raises(TypeError):
+        CallPolicy(roles=ROLES)
+    ours = CallPolicy(roles=ROLES, tenant_fragment="/firm/{firm}/")
+    assert ours.is_open("OWNER", "GET", "/v1/firm/{firm}/people") and ours.must_name_tenant("/v1/lines/{firm}/x")
+    for other in (PEOPLE, "/v1/firm/{firm}", "/v1/firm/{other}/people", "/v1/firm/people", ""):
+        assert not ours.is_open("OWNER", "GET", other)
 
 
 def test_what_else_the_administrator_can_name():
@@ -216,8 +226,11 @@ def test_what_else_the_administrator_can_name():
 
 @pytest.mark.parametrize("wrong, error", [
     (dict(methods="GET"), TypeError), (dict(tenantless_routes=PLANS), TypeError),
-    (dict(query_tenant_routes=MODELS), TypeError), (dict(tenant_fragment="/tenant"), ValueError),
-    (dict(tenant_fragment=""), ValueError), (dict(listed={"VISITOR": {("GET", SALES)}}), ValueError),
+    (dict(query_tenant_routes=MODELS), TypeError), (dict(tenant_fragment="/company"), ValueError),
+    (dict(tenant_fragment=""), ValueError), (dict(tenant_fragment=None), ValueError),
+    (dict(tenant_fragment="{tenant_id}"), ValueError), (dict(tenant_fragment="/company/{}"), ValueError),
+    (dict(tenant_fragment="/}company{"), ValueError), (dict(tenant_fragment="/a/{b}/{c}"), ValueError),
+    (dict(listed={"VISITOR": {("GET", SALES)}}), ValueError),
     (dict(listed={"OWNER": {("GET", SALES)}}), ValueError), (dict(listed={"CHIEF": {("GET", SALES)}}), ValueError),
 ], ids=lambda value: repr(value) if isinstance(value, dict) else value.__name__)
 def test_a_policy_that_contradicts_itself(wrong, error):
@@ -283,7 +296,7 @@ def test_a_route_that_closed_since_is_not_covered(clock):
 def through(credentials, asked, *, routes=None, **wanted):
     guard = AccessGuard(
         roles=LoginRoles(admin="OWNER", platform=frozenset({"OPERATOR"})),
-        routes=routes or RouteTable(tenant_fragments=("/tenant/{tenant_id}",)),
+        routes=routes or RouteTable(tenant_fragments=("/company/{tenant_id}",)),
         doors=[link_call_door(credentials, credential="link", actor_prefix="agent:")])
     who = guard.authenticate(credentials.mint(**{**WANTED, **wanted}))
     assert who.actor == "agent:l-1" and who.is_global_admin is False and who.credential == "link"
