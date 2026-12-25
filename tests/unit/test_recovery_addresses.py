@@ -1,0 +1,100 @@
+"""What an address proves, and how an address or a name may be shown."""
+
+import pytest
+
+from cogno_aegis.recovery import (
+    PUBLIC_EMAIL_DOMAINS,
+    company_domain_matches,
+    email_domain,
+    is_public_email_domain,
+    mask_email,
+    name_for_mail,
+)
+
+
+@pytest.mark.parametrize("address,domain", [
+    ("ana@a.example", "a.example"),
+    ("Ana.B+x@A.Example", "a.example"),
+    ("o'neil@a.xn--caf-dma.example", "a.xn--caf-dma.example"),
+    ("a@b.c-d.example", "b.c-d.example"),
+])
+def test_one_plain_address_has_a_domain(address, domain):
+    assert email_domain(address) == domain
+
+
+@pytest.mark.parametrize("address", [
+    "", "ana", "@a.example", "ana@", "ana@example", "ana@a.example.", "ana@.a.example",
+    "ana@a..example", "ana@-a.example", "ana@a-.example", "ana@a.example ", " ana@a.example",
+    "ana b@a.example", "ana@a.example\n", "ana@b.example,bia@a.example", "x@b.example;y@a.example",
+    "x@b.example@a.example", "Ana <ana@a.example>", '"x@b.example"@a.example', "ana@a_b.example",
+    "aná@a.example", "ana@á.example", "ana@ban\u212a.example", None, 5, b"ana@a.example",
+], ids=ascii)
+def test_what_is_not_one_plain_address_has_no_domain(address):
+    assert email_domain(address) == ""
+
+
+def test_an_address_is_read_up_to_its_maximum_length():
+    assert email_domain("a" * 244 + "@b.example") == "b.example"
+    assert email_domain("a" * 245 + "@b.example") == ""
+
+
+def test_only_the_company_s_own_domain_matches():
+    assert company_domain_matches("ana@a.example", "help@A.example") is True
+    assert company_domain_matches("ana@b.example", "help@a.example") is False
+    assert company_domain_matches("ana@x.a.example", "help@a.example") is False
+    for one, other in (("", "help@a.example"), ("ana@a.example", ""), ("ana", "help"), ("", "")):
+        assert company_domain_matches(one, other) is False
+
+
+def test_a_consumer_provider_matches_nobody():
+    for domain in PUBLIC_EMAIL_DOMAINS:
+        assert company_domain_matches(f"ana@{domain}", f"help@{domain.upper()}") is False
+    assert is_public_email_domain(" GMAIL.com ") and not is_public_email_domain("a.example")
+
+
+def test_the_providers_known_from_the_start():
+    assert PUBLIC_EMAIL_DOMAINS == set(
+        "gmail.com googlemail.com hotmail.com hotmail.com.br outlook.com outlook.com.br live.com "
+        "msn.com yahoo.com yahoo.com.br ymail.com icloud.com me.com aol.com proton.me "
+        "protonmail.com gmx.com zoho.com yandex.com mail.com bol.com.br uol.com.br terra.com.br "
+        "ig.com.br globo.com".split())
+
+
+def test_a_host_adds_the_providers_of_its_market():
+    more = PUBLIC_EMAIL_DOMAINS | {"b.example"}
+    assert company_domain_matches("ana@b.example", "help@b.example") is True
+    assert company_domain_matches("ana@b.example", "help@b.example", public_domains=more) is False
+    assert is_public_email_domain("b.example", more)
+
+
+def test_two_addresses_in_one_text_prove_nothing_unless_the_host_reads_them_so():
+    two = "guest@b.example,somebody@a.example"
+    assert company_domain_matches(two, "help@a.example") is False
+    assert company_domain_matches(two, "help@a.example",
+                                  domain_of=lambda text: text.rsplit("@", 1)[-1]) is True
+
+
+@pytest.mark.parametrize("email,shown", [
+    ("joana@a.example", "j***@a.example"), ("j@a.example", "j***@a.example"),
+    ("", "***@"), ("joana", "j***@")])
+def test_a_masked_address_keeps_one_letter_and_the_domain(email, shown):
+    assert mask_email(email) == shown
+
+
+@pytest.mark.parametrize("name,shown", [
+    ("Blue Kite", "Blue Kite"),
+    ("  Blue \n Kite ", "Blue Kite"),
+    ("kite.example/win", "kite example win"),
+    ("https://kite.example", "https kite example"),
+    ("me@a.example", "me a example"),
+    ("a\\b:c", "a b c"),
+    ("kite\u3002example \uff0eexample \uff61x", "kite example example x"),
+    ("Kite Ltd.", "Kite Ltd."),
+    ("", ""), ("://", ""), ("...", ""), ("«»", ""),
+], ids=ascii)
+def test_no_part_of_a_name_can_become_a_link(name, shown):
+    assert name_for_mail(name, name_form=lambda text: text) == shown
+
+
+def test_the_name_goes_through_the_host_s_form_first():
+    assert name_for_mail("Kite. Click here now", name_form=lambda text: text.split(".")[0]) == "Kite"

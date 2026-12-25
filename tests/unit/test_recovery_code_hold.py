@@ -1,0 +1,627 @@
+"""A conversation that waits for a code: one door, one person, a bounded number of tries."""
+
+import asyncio
+import json
+import logging
+from dataclasses import FrozenInstanceError, dataclass, field, replace
+
+import pytest
+from recovery_doubles import Clock, Codes, FakeRedis, scoped
+
+from cogno_aegis.recovery import (
+    CodeHold,
+    CodeHoldRules,
+    CodeHoldStore,
+    CodeOutcome,
+    CodesNotScopedError,
+    ProcessMemoryStore,
+    RedisKeyValueStore,
+    answer_code_hold,
+    elevated_role,
+    hold_purpose,
+    make_role_elevation,
+    start_code_hold,
+)
+
+ANA = "ana@a.example"
+TTL = 600
+
+
+class World:
+    """One deployment: a clock, a shared store, a mailbox and whoever was given something."""
+
+    def __init__(self, redis=True, **rules):
+        self.clock = Clock()
+        self.kv = (RedisKeyValueStore(FakeRedis(self.clock), prefix="t:") if redis
+                   else ProcessMemoryStore(clock=self.clock))
+        self.codes, self.given, self.gives = Codes(self.kv), [], True
+        self.rules = CodeHoldRules(**{"scope": scoped, "max_tries": 3, "max_codes": 2, **rules})
+        self.holds = self.worker()
+
+    def worker(self, **options):
+        return CodeHoldStore(self.kv, ttl_seconds=TTL, clock=self.clock, **options)
+
+    async def on_verified(self, identity_id, tenant_id):
+        self.given.append((tenant_id, identity_id))
+        return self.gives
+
+    async def start(self, tenant="acme", who="v1", email=ANA, **more):
+        return await start_code_hold(self.holds, self.codes, self.rules, tenant_id=tenant,
+                                     identity_id=who, email=email, **more)
+
+    async def say(self, text, tenant="acme", who="v1", holds=None, **more):
+        holds = holds or self.holds
+        return await answer_code_hold(await holds.get(tenant, who), text, store=holds,
+                                      codes=self.codes, rules=self.rules,
+                                      on_verified=self.on_verified, **more)
+
+    @property
+    def code(self):
+        return self.codes.mails[-1][1]
+
+
+@pytest.fixture(params=["memory", "redis"])
+def world(request):
+    return World(redis=request.param == "redis")
+
+
+# ── the ordinary way ─────────────────────────────────────────────────────────
+
+
+async def test_the_right_code_gives_once_and_closes_the_hold(world):
+    assert await world.start(name="Ana") is CodeOutcome.SENT
+    hold = await world.holds.get("acme", "v1")
+    assert hold == CodeHold("v1", "acme", ANA, "Ana", 5_000.0)
+    assert await world.say("hello there") is CodeOutcome.NEEDS_CODE and world.given == []
+    assert await world.say(f" it is {world.code[:3]}-{world.code[3:]}! ") is CodeOutcome.GRANTED
+    assert world.given == [("acme", "v1")] and await world.holds.get("acme", "v1") is None
+
+
+async def test_a_code_works_once(world):
+    await world.start()
+    hold, code = await world.holds.get("acme", "v1"), world.code
+    assert await world.say(code) is CodeOutcome.GRANTED
+    again = await answer_code_hold(hold, code, store=world.holds, codes=world.codes,
+                                   rules=world.rules, on_verified=world.on_verified)
+    assert again is CodeOutcome.WRONG and world.given == [("acme", "v1")]
+
+
+async def test_the_proof_may_be_worth_nothing(world):
+    """Only ``True`` from the host is a yes. The code is spent all the same."""
+    for answer in (False, None, 1, "yes"):
+        world.gives = answer
+        world.clock.now += 1
+        await world.start()
+        assert await world.say(world.code) is CodeOutcome.NOT_GRANTED
+        assert await world.holds.get("acme", "v1") is None
+
+
+async def test_only_true_from_the_service_is_a_yes(world):
+    await world.start()
+
+    async def almost(email, code):
+        return 1
+
+    world.codes.verify = almost
+    assert await world.say(world.code) is CodeOutcome.WRONG and world.given == []
+
+    async def sent(email):
+        return 1
+
+    world.codes.send = sent
+    assert await world.say("resend") is CodeOutcome.NOT_SENT
+
+
+async def test_only_true_from_the_store_is_a_hold_that_opened(world):
+    async def almost(key, value, ttl):
+        return 1
+
+    world.kv.add = almost
+    assert await world.start() is CodeOutcome.NOT_STARTED and world.codes.mails == []
+
+
+async def test_a_person_with_no_name_has_a_hold_like_any_other(world):
+    await world.start(name=None)
+    assert (await world.holds.get("acme", "v1")).name == ""
+
+
+@pytest.mark.parametrize("text", ["", "12345", "1234567", "1 2 3", "resend it please", None, 111111,
+                                  b"111111", ["1"]], ids=repr)
+async def test_what_is_no_code_costs_no_try(world, text):
+    await world.start()
+    for _ in range(5):
+        assert await world.say(text) is CodeOutcome.NEEDS_CODE
+    assert world.codes.asked == [] and await world.say(world.code) is CodeOutcome.GRANTED
+
+
+async def test_digits_of_another_script_are_a_wrong_code_and_reach_no_comparison(world):
+    await world.start()
+    arabic = "".join(chr(0x660 + int(d)) for d in world.code)
+    assert [await world.say(arabic) for _ in range(4)] == [CodeOutcome.WRONG] * 3 + [
+        CodeOutcome.LOCKED]
+    assert world.codes.asked == []
+
+
+async def test_the_length_of_a_code_is_the_deployment_s():
+    world = World(code_digits=4)
+    await world.start()
+    assert await world.say("123456") is CodeOutcome.NEEDS_CODE
+    assert await world.say("1234") is CodeOutcome.WRONG
+
+
+def test_the_outcomes_are_these_words():
+    assert [outcome.value for outcome in CodeOutcome] == [
+        "sent", "not_sent", "not_started", "no_more_codes", "needs_code", "wrong", "locked",
+        "granted", "not_granted"]
+
+
+# ── bounded ──────────────────────────────────────────────────────────────────
+
+
+async def test_after_the_last_try_the_right_code_opens_nothing(world):
+    await world.start()
+    assert [await world.say("000000") for _ in range(3)] == [CodeOutcome.WRONG] * 3
+    asked = len(world.codes.asked)
+    assert await world.say(world.code) is CodeOutcome.LOCKED
+    assert world.given == [] and len(world.codes.asked) == asked
+
+
+async def test_the_last_try_may_be_the_right_one(world):
+    await world.start()
+    assert [await world.say("000000") for _ in range(2)] == [CodeOutcome.WRONG] * 2
+    assert await world.say(world.code) is CodeOutcome.GRANTED
+
+
+async def test_another_code_gives_no_try_back(world):
+    await world.start()
+    for _ in range(3):
+        await world.say("000000")
+    assert await world.say("Resend") is CodeOutcome.SENT
+    assert await world.say(world.code) is CodeOutcome.LOCKED and world.given == []
+
+
+async def test_a_locked_hold_stays_until_its_time_ends(world):
+    await world.start()
+    for _ in range(4):
+        await world.say("000000")
+    assert await world.start() is CodeOutcome.NOT_STARTED and len(world.codes.mails) == 1
+    world.clock.now += TTL
+    assert await world.start() is CodeOutcome.SENT
+    assert await world.say(world.code) is CodeOutcome.GRANTED
+
+
+async def test_a_hold_has_a_number_of_codes_and_the_first_is_one(world):
+    await world.start()
+    assert await world.say("resend code") is CodeOutcome.SENT
+    assert await world.say("resend") is CodeOutcome.NO_MORE_CODES and len(world.codes.mails) == 2
+    assert await world.say(world.code) is CodeOutcome.GRANTED        # the last one sent
+
+
+async def test_tries_in_flight_together_on_two_workers_do_not_pass_the_limit():
+    world = World()
+    await world.start()
+    workers = [world.worker(), world.worker()]
+    got = await asyncio.gather(*(world.say(f"{n:06d}", holds=workers[n % 2]) for n in range(20)))
+    assert got.count(CodeOutcome.WRONG) == 3 and got.count(CodeOutcome.LOCKED) == 17
+    assert len(world.codes.asked) == 3
+
+
+async def test_two_messages_together_open_one_hold_and_send_one_code():
+    world = World()
+    got = await asyncio.gather(world.start(), world.start())
+    assert sorted(got) == [CodeOutcome.NOT_STARTED, CodeOutcome.SENT]
+    assert len(world.codes.mails) == 1
+
+
+async def test_a_live_hold_is_replaced_only_by_name():
+    world = World(max_codes=1)
+    await world.start()
+    for truthy in (False, None, 1, "yes"):
+        assert await world.start(replace_live=truthy) is CodeOutcome.NOT_STARTED
+    other = CodeHold("v1", "acme", "bia@a.example", created_at=world.clock())
+    assert await world.holds.open(other) is False
+    world.clock.now += 1
+    assert await world.start(replace_live=True) is CodeOutcome.SENT
+    assert (await world.holds.get("acme", "v1")).created_at == world.clock.now
+    assert await world.start(replace_live=True) is CodeOutcome.NO_MORE_CODES     # the same instant
+
+
+async def test_no_limit_only_by_name():
+    for truthy in (1, "yes", None):
+        world = World(unlimited_tries=truthy)
+        await world.start()
+        assert [await world.say("000000") for _ in range(4)][-1] is CodeOutcome.LOCKED
+    world = World(unlimited_tries=True)
+    await world.start()
+    for _ in range(9):
+        assert await world.say("000000") is CodeOutcome.WRONG
+        assert await world.say("resend") is CodeOutcome.SENT
+    assert await world.say(world.code) is CodeOutcome.GRANTED
+
+
+@pytest.mark.parametrize("name", ["max_tries", "max_codes", "code_digits"])
+@pytest.mark.parametrize("value", [0, -1, None, True, 2.0, float("inf"), "3"], ids=repr)
+def test_the_numbers_of_the_rules_are_whole_and_above_zero(name, value):
+    with pytest.raises(ValueError, match=f"^{name} "):
+        CodeHoldRules(**{"scope": scoped, "max_tries": 3, "max_codes": 2, name: value})
+
+
+def test_one_word_is_not_a_collection_of_words():
+    with pytest.raises(ValueError, match="^resend_words "):
+        CodeHoldRules(scope=scoped, max_tries=3, max_codes=2, resend_words="resend")
+
+
+# ── a code opens the door it was sent for ────────────────────────────────────
+
+
+async def test_a_code_opens_only_the_hold_of_its_company_and_person(world):
+    await world.start("acme", "v1")
+    first = world.code
+    await world.start("acme", "v2")                                 # the same address
+    await world.start("bravo", "v1")
+    assert await world.say(first, "acme", "v2") is CodeOutcome.WRONG
+    assert await world.say(first, "bravo", "v1") is CodeOutcome.WRONG
+    assert await world.say(first, "acme", "v1") is CodeOutcome.GRANTED
+    assert world.given == [("acme", "v1")]
+
+
+async def test_a_code_of_another_door_is_no_code_here(world):
+    await scoped(world.codes, "sign-up").send(ANA)
+    sign_up = world.codes.mails[-1][1]
+    await world.start()
+    assert sign_up != world.code and await world.say(sign_up) is CodeOutcome.WRONG
+    assert await scoped(world.codes, "sign-up").verify(ANA, world.code) is False
+
+
+def test_a_purpose_reads_as_one_company_and_one_person_only():
+    pairs = [("a", "b"), ("a:b", "c"), ("a", "b:c"), ("a%3Ab", "c"), ("ab", "c")]
+    purposes = {hold_purpose(CodeHold(who, tenant, ANA)) for tenant, who in pairs}
+    assert len(purposes) == len(pairs) and hold_purpose(CodeHold("v 1", "acme", ANA)) == (
+        "hold:acme:v%201")
+
+
+class Storeless:
+    """A code service that shows no store."""
+
+    def __init__(self, codes):
+        self._codes = codes
+        self.send, self.verify = codes.send, codes.verify
+
+
+def unscoped_same_store(codes, purpose):
+    import copy
+    return copy.copy(codes)
+
+
+@pytest.mark.parametrize("scope", [lambda codes, purpose: codes, lambda codes, purpose: None,
+                                   unscoped_same_store], ids=["itself", "nothing", "same-store"])
+async def test_a_service_that_cannot_be_narrowed_is_refused(world, scope):
+    world.rules = replace(world.rules, scope=scope)
+    with pytest.raises(CodesNotScopedError):
+        await world.start()
+    assert world.codes.mails == [] and await world.holds.get("acme", "v1") is None
+    await world.holds.open(CodeHold("v1", "acme", ANA, created_at=world.clock()))
+    with pytest.raises(CodesNotScopedError):
+        await world.say("111111")
+    assert world.codes.asked == []
+
+
+@pytest.mark.parametrize("scope", [lambda codes, purpose: codes, lambda codes, purpose: None],
+                         ids=["itself", "nothing"])
+async def test_a_service_that_shows_no_store_is_refused_as_it_is(world, scope):
+    mailbox, world.codes = world.codes, Storeless(world.codes)
+    world.rules = replace(world.rules, scope=scope)
+    with pytest.raises(CodesNotScopedError):
+        await world.start()
+    assert mailbox.mails == []
+
+
+async def test_a_view_of_a_service_that_shows_no_store_is_accepted_when_it_is_another_object(world):
+    plain = Codes(world.kv)
+
+    class View:
+        def __init__(self, purpose):
+            self._inner = scoped(plain, purpose)
+
+        async def send(self, email):
+            return await self._inner.send(email)
+
+        async def verify(self, email, code):
+            return await self._inner.verify(email, code)
+
+    world.codes = object()
+    world.rules = replace(world.rules, scope=lambda codes, purpose: View(purpose))
+    assert await world.start() is CodeOutcome.SENT
+    assert await world.say(plain.mails[-1][1]) is CodeOutcome.GRANTED
+
+
+async def test_codes_are_shared_between_doors_only_by_name(world):
+    for value in (False, None, 1, "yes"):
+        with pytest.raises(ValueError, match="^scope "):
+            CodeHoldRules(scope=None, max_tries=3, max_codes=2, shared_codes=value)
+        world.rules = CodeHoldRules(scope=scoped, max_tries=3, max_codes=2, shared_codes=value)
+        assert world.rules.codes_of(world.codes, CodeHold("v1", "acme", ANA)) is not world.codes
+    world.rules = CodeHoldRules(scope=None, max_tries=3, max_codes=2, shared_codes=True)
+    await world.start()
+    await world.codes.send(ANA)                                     # another door, no purpose
+    assert await world.say(world.code) is CodeOutcome.GRANTED
+
+
+async def test_the_purpose_may_be_the_host_s_and_never_empty(world):
+    seen = []
+
+    def scope(codes, purpose):
+        seen.append(purpose)
+        return scoped(codes, purpose)
+
+    world.rules = replace(world.rules, scope=scope, purpose=lambda hold: f"chat-{hold.tenant_id}")
+    await world.start()
+    assert seen == ["chat-acme"]
+    world.rules = replace(world.rules, purpose=lambda hold: "")
+    with pytest.raises(ValueError, match="^purpose "):
+        await world.say("111111")
+
+
+async def test_the_sender_of_the_company_goes_with_the_code(world):
+    mailbox = object()
+    await world.start(sender=mailbox)
+    await world.say("resend", sender=mailbox)
+    assert [m[2] for m in world.codes.mails] == [mailbox, mailbox]
+
+
+# ── whose hold it is, and until when ─────────────────────────────────────────
+
+
+async def test_a_hold_is_of_one_company(world):
+    await world.start("acme")
+    assert await world.holds.get("bravo", "v1") is None
+    assert await world.start("bravo") is CodeOutcome.SENT
+    await world.holds.clear("bravo", "v1")
+    assert await world.holds.get("acme", "v1") is not None
+
+
+async def test_one_hold_for_every_company_only_by_name():
+    world = World()
+    for truthy in (1, "yes"):
+        world.holds = world.worker(shared_between_companies=truthy)
+        await world.start("acme", str(truthy))
+        assert await world.holds.get("bravo", str(truthy)) is None
+    world.holds = world.worker(shared_between_companies=True)
+    await world.start("acme")
+    assert (await world.holds.get("bravo", "v1")).tenant_id == "acme"
+    assert (await world.holds.get("", "v1")).tenant_id == "acme"
+    assert "t:v1" in world.kv._r.keys()
+
+
+async def test_the_company_and_the_person_are_required(world):
+    for tenant, who, name in (("", "v1", "tenant_id"), (None, "v1", "tenant_id"),
+                              (" ", "v1", "tenant_id"), ("acme", "", "identity_id"),
+                              ("acme", None, "identity_id")):
+        with pytest.raises(ValueError, match=f"^{name} is required"):
+            await world.start(tenant, who)
+        with pytest.raises(ValueError, match=f"^{name} is required"):
+            await world.holds.get(tenant, who)
+    with pytest.raises(ValueError, match="^email is required"):
+        await world.start(email="")
+    assert world.codes.mails == []
+
+
+async def test_a_hold_ends_by_the_clock_even_where_the_store_keeps_it():
+    class Keeps(ProcessMemoryStore):
+        """A store whose keys outlive their TTL."""
+
+        def _live(self, key):
+            return self._kept.get(key)
+
+    world = World()
+    world.kv = Keeps(clock=world.clock)
+    world.holds, world.codes = world.worker(), Codes(world.kv)
+    await world.start()
+    world.clock.now += TTL - 0.5
+    assert await world.holds.get("acme", "v1") is not None
+    world.clock.now += 0.5
+    assert await world.holds.get("acme", "v1") is None
+    for truthy in (1, None):
+        assert await world.worker(trust_store_ttl=truthy).get("acme", "v1") is None
+    assert await world.worker(trust_store_ttl=True).get("acme", "v1") is not None
+    world.clock.now = 5_000.0 - TTL                                 # a date far in the future
+    assert await world.holds.get("acme", "v1") is None
+    world.clock.now = float("nan")
+    assert await world.holds.get("acme", "v1") is None
+
+
+async def test_an_answer_that_comes_after_the_end_opens_nothing(world):
+    await world.start()
+    hold, code = await world.holds.get("acme", "v1"), world.code
+    world.clock.now += TTL
+    for text in (code, "resend", "hello"):
+        assert await answer_code_hold(hold, text, store=world.holds, codes=world.codes,
+                                      rules=world.rules, on_verified=world.on_verified) is (
+            CodeOutcome.WRONG)
+    assert world.codes.asked == [] and world.given == [] and len(world.codes.mails) == 1
+
+
+async def test_a_person_with_no_hold_is_no_news(world, caplog):
+    assert await world.holds.get("acme", "v1") is None and caplog.text == ""
+
+
+def test_the_rules_and_a_hold_do_not_change_after_they_are_made(world):
+    with pytest.raises(FrozenInstanceError):
+        world.rules.unlimited_tries = True
+    with pytest.raises(FrozenInstanceError):
+        CodeHold("v1", "acme", ANA).tenant_id = "bravo"
+
+
+@pytest.mark.parametrize("record", [
+    "not json", "[]", "7", "null", "{}", "[" * 100_000,
+    json.dumps({"identity_id": "v1", "tenant_id": "acme"}),
+    json.dumps({"identity_id": "v1", "tenant_id": "acme", "email": 5, "created_at": 5000.0}),
+    json.dumps({"identity_id": "v1", "tenant_id": "acme", "email": ANA, "created_at": "5000"}),
+    json.dumps({"identity_id": "v1", "tenant_id": "acme", "email": ANA, "created_at": True}),
+    '{"identity_id": "v1", "tenant_id": "acme", "email": "ana@a.example", "created_at": NaN}',
+    json.dumps({"identity_id": "v2", "tenant_id": "acme", "email": ANA, "created_at": 5000.0}),
+    json.dumps({"identity_id": "v1", "tenant_id": "bravo", "email": ANA, "created_at": 5000.0}),
+], ids=[f"record-{n}" for n in range(13)])
+async def test_a_record_that_cannot_be_read_is_no_hold(world, record, caplog):
+    await world.kv.set("acme:v1", record, 100)
+    assert await world.worker(trust_store_ttl=True).get("acme", "v1") is None
+    assert "event=code_hold_unreadable" in caplog.text and "ana@" not in caplog.text
+
+
+async def test_a_record_with_no_date_ends_with_the_store_s_ttl_only_by_name(world):
+    await world.kv.set("acme:v1", json.dumps(
+        {"identity_id": "v1", "tenant_id": "acme", "email": ANA}), 100)
+    assert await world.holds.get("acme", "v1") is None
+    assert await world.worker(trust_store_ttl=True).get("acme", "v1") == CodeHold("v1", "acme", ANA)
+
+
+@pytest.mark.parametrize("ttl", [0, -5, None, True, 1.5, float("inf")], ids=str)
+def test_a_hold_has_an_end(ttl):
+    with pytest.raises(ValueError, match="^ttl_seconds "):
+        CodeHoldStore(ProcessMemoryStore(), ttl_seconds=ttl)
+    with pytest.raises(ValueError, match="^store "):
+        CodeHoldStore(None, ttl_seconds=60)
+
+
+async def test_nothing_secret_is_written_anywhere(world, caplog):
+    caplog.set_level(logging.DEBUG)
+    await world.start(name="Ana Prado")
+    hold = await world.holds.get("acme", "v1")
+    for _ in range(4):
+        await world.say("000000")
+    said = caplog.text + repr(hold)
+    assert [r.getMessage() for r in caplog.records] == ["event=code_hold_locked tenant=acme"]
+    for secret in (ANA, "Prado", world.code, "v1", "000000"):
+        assert secret not in said
+
+
+# ── what the proof is worth ──────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Row:
+    user_id: str
+    role: object
+    extra: dict = field(default_factory=dict)
+
+
+class Rows:
+    def __init__(self, *rows):
+        self.rows, self.written, self.asked = rows, [], []
+
+    async def list_identities(self, tenant_id):
+        self.asked.append(tenant_id)
+        return list(self.rows)
+
+    async def upsert(self, tenant_id, row):
+        self.written.append((tenant_id, row))
+
+
+async def never(tenant_id, identity_id):
+    return False
+
+
+ROLES = {"to": "MEMBER", "staff": {"MEMBER", "OWNER"}, "guests": {"GUEST"}}
+
+
+def elevation(rows, **more):
+    return make_role_elevation(rows, **{**ROLES, "was_erased": never, **more})
+
+
+@pytest.mark.parametrize("current,after", [
+    ("GUEST", "MEMBER"), (" guest ", "MEMBER"), ("MEMBER", "MEMBER"), ("owner", "OWNER"),
+    ("OWNER", "OWNER"), ("strange", "STRANGE"), ("", ""), (None, None), ("  ", "  ")], ids=repr)
+def test_a_role_only_goes_up_and_only_from_guest(current, after):
+    assert elevated_role(current, to="MEMBER", guests={"GUEST"}) == after
+
+
+def test_a_row_with_no_role_is_a_guest_s_only_by_name():
+    for blank in ("", None, "  "):
+        assert elevated_role(blank, to="MEMBER", guests={"GUEST"}, blank_is_guest=True) == "MEMBER"
+        assert elevated_role(blank, to="MEMBER", guests={"GUEST"}, blank_is_guest=1) == blank
+    assert elevated_role("strange", to="MEMBER", guests={"GUEST"}, blank_is_guest=True) == "STRANGE"
+
+
+async def test_the_person_s_own_row_is_raised_and_no_other():
+    rows = Rows(Row("v2", "GUEST"), Row("v1", "GUEST", {"a": 1}), Row("v1", "GUEST"))
+    assert await elevation(rows)("v1", "acme") is True
+    assert rows.asked == ["acme"] and rows.written == [("acme", Row("v1", "MEMBER", {"a": 1}))]
+
+
+@pytest.mark.parametrize("role,given,written", [
+    ("OWNER", True, 0), ("owner", True, 1), ("STRANGE", False, 0), ("strange", False, 1),
+    ("", False, 0), (None, False, 0)], ids=repr)
+async def test_the_answer_says_whether_the_person_is_staff_now(role, given, written):
+    rows = Rows(Row("v1", role))
+    assert await elevation(rows)("v1", "acme") is given and len(rows.written) == written
+
+
+async def test_a_blank_role_is_raised_by_name():
+    rows = Rows(Row("v1", None))
+    assert await elevation(rows, blank_is_guest=True)("v1", "acme") is True
+    assert rows.written == [("acme", Row("v1", "MEMBER"))]
+
+
+async def test_nobody_is_brought_back_from_erasure():
+    for answer in (True, None, 0, "", "no"):
+        rows, after = Rows(Row("v1", "GUEST")), []
+
+        async def erased(tenant_id, identity_id):
+            assert (tenant_id, identity_id) == ("acme", "v1")
+            return answer
+
+        async def after_check(*args):
+            after.append(args)
+
+        assert await elevation(rows, was_erased=erased, after_check=after_check)("v1", "acme") is (
+            False)
+        assert rows.written == [] and after == []
+
+
+async def test_a_check_of_erasure_that_fails_writes_nothing():
+    async def broken(tenant_id, identity_id):
+        raise ConnectionError
+
+    rows = Rows(Row("v1", "GUEST"))
+    with pytest.raises(ConnectionError):
+        await elevation(rows, was_erased=broken)("v1", "acme")
+    assert rows.written == []
+
+
+async def test_a_person_the_company_does_not_have_gets_nothing():
+    rows = Rows(Row("v2", "GUEST"))
+    assert await elevation(rows)("v1", "acme") is False and rows.written == []
+    with pytest.raises(ValueError, match="^tenant_id "):
+        await elevation(rows)("v1", "")
+
+
+async def test_the_host_shapes_the_row_and_hears_of_the_change():
+    rows, heard = Rows(Row("v1", "GUEST", {"mine": 1, "theirs": 2})), []
+
+    async def after_check(before, after, tenant_id):
+        heard.append((before.role, after.role, tenant_id, len(rows.written)))
+
+    raised = elevation(rows, after_check=after_check,
+                       row_to_write=lambda row: replace(row, extra={"mine": row.extra["mine"]}))
+    assert await raised("v1", "acme") is True
+    assert rows.written == [("acme", Row("v1", "MEMBER", {"mine": 1}))]
+    rows.rows = (Row("v1", "OWNER"),)
+    assert await raised("v1", "acme") is True
+    assert heard == [("GUEST", "MEMBER", "acme", 1), ("OWNER", "OWNER", "acme", 1)]
+
+
+@pytest.mark.parametrize("to", ["GUEST", "STRANGE", ""])
+def test_the_role_given_has_to_be_a_staff_one(to):
+    with pytest.raises(ValueError, match="^to must be a staff role"):
+        elevation(Rows(), to=to)
+    with pytest.raises(ValueError, match="^to must be a staff role"):
+        elevation(Rows(), staff={"MEMBER", "GUEST"}, to="GUEST")
+
+
+async def test_from_the_first_message_to_the_role(world):
+    rows = Rows(Row("v1", "GUEST"))
+    await world.start()
+    assert await answer_code_hold(
+        await world.holds.get("acme", "v1"), world.code, store=world.holds, codes=world.codes,
+        rules=world.rules, on_verified=elevation(rows)) is CodeOutcome.GRANTED
+    assert rows.written == [("acme", Row("v1", "MEMBER"))]
