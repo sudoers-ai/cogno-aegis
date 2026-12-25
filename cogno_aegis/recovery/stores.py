@@ -2,8 +2,9 @@
 cogno_aegis.recovery.stores — the key/value store with a TTL that the flows keep their state in.
 
 ``KeyValueStore`` is the protocol: five calls a one-time-code service usually asks for already
-(``set``/``get``/``delete``/``incr``/``exists``), ``add``, that writes only where nothing is, and
-``take``, that gives a value to one caller only. Two implementations:
+(``set``/``get``/``delete``/``incr``/``exists``), ``add``, that writes only where nothing is,
+``take``, that gives a value to one caller only, and ``decr``, that takes one back from a count. Two
+implementations:
 
 * ``RedisKeyValueStore`` — shared by every worker of a deployment. The client is the host's; this
   library has no dependency on a Redis package and never sees a connection string.
@@ -44,6 +45,11 @@ class KeyValueStore(Protocol):
     async def incr(self, key: str, ttl_seconds: int) -> int:
         """Add one, in ONE step, and answer the new count. The first one sets the TTL and the
         next ones leave it: trying again does not extend the window."""
+        ...
+
+    async def decr(self, key: str) -> None:
+        """Take one back from a live count, whose end stays where it was. A count that ended, or
+        never began, is left as it is: none goes below zero."""
         ...
 
     async def exists(self, key: str) -> bool: ...
@@ -119,6 +125,12 @@ class ProcessMemoryStore:
             self._write(key, str(count), ends if item is None else item[1])
         return count
 
+    async def decr(self, key: str) -> None:
+        with self._lock:
+            item = self._live(key)
+            if item is not None and int(item[0]) > 0:
+                self._write(key, str(int(item[0]) - 1), item[1])
+
     async def exists(self, key: str) -> bool:
         with self._lock:
             return self._live(key) is not None
@@ -165,6 +177,10 @@ class RedisKeyValueStore:
         if count == 1:
             await self._r.expire(self._prefix + key, ttl_seconds)
         return count
+
+    async def decr(self, key: str) -> None:
+        if await self._r.decr(self._prefix + key) < 0:      # it had ended, and this began another
+            await self._r.delete(self._prefix + key)
 
     async def exists(self, key: str) -> bool:
         return bool(await self._r.exists(self._prefix + key))

@@ -291,6 +291,103 @@ async def test_a_refusal_that_is_the_traffic_of_others_costs_the_person_nothing(
         CodeOutcome.NO_MORE_CODES]
 
 
+async def test_the_last_code_of_a_company_costs_nothing_to_who_came_second(world):
+    world.rules = replace(world.rules, max_codes=1, max_codes_per_company=1)
+    got = await asyncio.gather(*(world.start(who=who, email=f"{who}@a.example")
+                                 for who in ("v1", "v2")))
+    assert sorted(got) == [CodeOutcome.NO_MORE_CODES, CodeOutcome.SENT]
+    world.rules = replace(world.rules, max_codes_per_company=99)
+    second = ("v1", "v2")[got.index(CodeOutcome.NO_MORE_CODES)]
+    assert await world.start(who=second, email=f"{second}@a.example") is CodeOutcome.SENT
+
+
+def fails_with(world, how):
+    """The code service, until ``mend()``: it raises ``how``, or answers it."""
+    asked = []
+
+    async def send(email, *, sender=None):
+        asked.append(email)
+        await asyncio.sleep(0)
+        if isinstance(how, type):
+            raise how
+        return how
+
+    def mend():
+        del world.codes.send                            # the one of its class again
+
+    world.codes.send = send
+    return asked, mend
+
+
+async def test_a_send_that_raises_leaves_no_hold_and_costs_no_code(world):
+    world.rules = replace(world.rules, max_codes=1)
+    _, mend = fails_with(world, ConnectionError)
+    for replace_live in (False, True):
+        with pytest.raises(ConnectionError):
+            await world.start(replace_live=replace_live)
+        assert await world.holds.get("acme", "v1") is None
+    mend()
+    assert await world.start() is CodeOutcome.SENT
+    assert await world.say(world.code) is CodeOutcome.GRANTED
+
+
+@pytest.mark.parametrize("answer", [False, None, 0, 1, "", "sent", {"sent": False}], ids=repr)
+async def test_a_send_that_did_not_say_true_leaves_no_hold_and_costs_no_code(world, answer):
+    world.rules = replace(world.rules, max_codes=1)
+    _, mend = fails_with(world, answer)
+    assert [await world.start() for _ in range(2)] == [CodeOutcome.NOT_SENT] * 2
+    assert await world.holds.get("acme", "v1") is None
+    mend()
+    assert await world.start() is CodeOutcome.SENT
+
+
+async def test_a_send_that_is_cancelled_leaves_no_hold(world):
+    begun = asyncio.Event()
+
+    async def hangs(email):
+        begun.set()
+        await asyncio.Event().wait()
+
+    world.codes.send = hangs
+    task = asyncio.ensure_future(world.start())
+    await begun.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await world.holds.get("acme", "v1") is None
+
+
+async def test_another_code_that_does_not_go_leaves_the_hold_open_and_costs_no_code(world):
+    await world.start()
+    for how in (ConnectionError, False):
+        _, mend = fails_with(world, how)
+        if how is False:
+            assert await world.say("resend") is CodeOutcome.NOT_SENT
+        else:
+            with pytest.raises(how):
+                await world.say("resend")
+        mend()
+        assert await world.holds.get("acme", "v1") is not None
+    assert await world.say("resend") is CodeOutcome.SENT
+    assert await world.say(world.code) is CodeOutcome.GRANTED
+
+
+@pytest.mark.parametrize("limit", ["mailbox", "company"])
+async def test_a_transport_that_fails_is_not_asked_without_end(world, caplog, limit):
+    world.rules = replace(world.rules, **{f"max_codes_per_{limit}": 4})
+    asked, _ = fails_with(world, False)
+    got = [await world.start() for _ in range(9)]
+    assert got == [CodeOutcome.NOT_SENT] * 4 + [CodeOutcome.NO_MORE_CODES] * 5
+    assert len(asked) == 4 and f"limit={limit}" in caplog.text
+
+
+async def test_with_no_limits_a_send_that_fails_counts_nothing(world):
+    world.rules = replace(world.rules, unlimited_tries=True)
+    fails_with(world, False)
+    assert await world.start() is CodeOutcome.NOT_SENT
+    assert await world.kv.get("#codes:person:acme:v1") is None
+
+
 @pytest.mark.parametrize("kept", ["many", "", [5]], ids=repr)
 @pytest.mark.parametrize("whose", ["person", "mailbox", "company"])
 async def test_a_count_of_codes_that_cannot_be_read_is_a_limit_reached(world, whose, kept, caplog):

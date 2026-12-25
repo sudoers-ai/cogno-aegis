@@ -67,6 +67,14 @@ class FakeRedis:
         self._kept[key] = (str(count), None if item is None else item[1])
         return count
 
+    async def decr(self, key):
+        await asyncio.sleep(0)
+        self.calls.append("decr")
+        item = self._live(key)
+        count = -1 if item is None else int(item[0]) - 1
+        self._kept[key] = (str(count), None if item is None else item[1])
+        return count
+
     async def expire(self, key, ttl):
         self.calls.append("expire")
         self._kept[key] = (self._kept[key][0], self._clock() + ttl)

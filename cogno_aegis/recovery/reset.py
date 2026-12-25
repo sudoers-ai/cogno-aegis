@@ -40,7 +40,8 @@ from cogno_aegis.recovery.stores import KeyValueStore
 
 logger = logging.getLogger(__name__)
 
-#: ``send(email, subject, body)``. Only ``True`` means the message left.
+#: ``send(email, subject, body)``. Only ``True`` means the message left: answer it when the mail
+#: transport ACCEPTED the message for this address, and at no other time.
 SendMail = Callable[[str, str, str], Awaitable[Any]]
 
 _MARK_HEX = 16

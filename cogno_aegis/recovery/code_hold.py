@@ -17,7 +17,7 @@ The code itself — made, sent, compared, spent — belongs to the host's code s
   ``count_seconds``, a mailbox and a company so many codes, and no new hold, new code or new person
   gives one back. Each is counted BEFORE it is used, in one step, so tries in flight together cannot
   all read a count none of them has raised. The limits of a code are all asked first: a person whom
-  the traffic of others leaves without one has lost none of theirs.
+  the traffic of others leaves without one, or whose code could not be sent, has lost none of theirs.
 * **One right answer is granted once.** Whoever sent it takes the hold out of the store, in one
   step, BEFORE the host is asked to give anything: of right answers in flight together one is
   ``GRANTED``, however the code service compares them.
@@ -64,7 +64,8 @@ class CodeOutcome(str, Enum):
 
     #: A code went out.
     SENT = "sent"
-    #: The code service did not send it. The hold stands: the person may ask again.
+    #: The code service did not send it, and it is not one of the person's codes. A hold that was
+    #: only beginning is not left open, and one that was open stands: the person may ask again.
     NOT_SENT = "not_sent"
     #: No hold was opened and nothing was sent: one is already open.
     NOT_STARTED = "not_started"
@@ -89,7 +90,11 @@ class CodeOutcome(str, Enum):
 class CodeService(Protocol):
     """The host's one-time codes. ``send`` makes a code, keeps it for a time and mails it;
     ``verify`` compares without a timing difference and spends the code it accepts in one step.
-    Only ``True`` counts as a yes from either."""
+    Only ``True`` counts as a yes from either.
+
+    From ``send``, ``True`` must mean that the mail transport ACCEPTED the message for this address.
+    A service that answers ``True`` whatever its transport said makes a person wait for a code that
+    never went."""
 
     async def send(self, email: str) -> bool: ...
 
@@ -259,6 +264,10 @@ class CodeHoldStore:
             return False
         return made <= most
 
+    async def give_back(self, what: str, hold: CodeHold, whose: str) -> None:
+        """Take one ``what`` back from a count, for something that did not happen after all."""
+        await self._store.decr(self._count_key(what, hold, whose))
+
     async def is_spent(self, what: str, hold: CodeHold, whose: str, most: int) -> bool:
         """Has this count of ``what`` reached ``most``? It counts nothing, and a count that cannot
         be read is a yes."""
@@ -290,13 +299,19 @@ async def _count_a_code(hold: CodeHold, store: CodeHoldStore, rules: CodeHoldRul
             return whose
     for whose, most in limits:
         if not await store.count("codes", hold, whose, most, rules.count_seconds):
+            if whose != "person":               # somebody else had the last one in this very moment
+                await store.give_back("codes", hold, "person")
             return whose
     return ""
 
 
 async def _ask_for_code(codes: Any, hold: CodeHold, store: CodeHoldStore, rules: CodeHoldRules,
                         sender: Any) -> CodeOutcome:
-    """One more code for this hold, where its person, its mailbox and its company may have one."""
+    """One more code for this hold, where its person, its mailbox and its company may have one.
+
+    One that was not sent, or whose sending raised, is given back to the person. The mailbox and the
+    company keep it in their counts: an exception does not say whether the message had left, and a
+    transport that fails is not to be asked without end."""
     if rules.unlimited_tries is not True:
         if await store.is_spent("tries", hold, "person", rules.max_tries):
             return CodeOutcome.LOCKED
@@ -305,17 +320,22 @@ async def _ask_for_code(codes: Any, hold: CodeHold, store: CodeHoldStore, rules:
             logger.warning("event=code_hold_no_more_codes tenant=%s limit=%s",
                            hold.tenant_id, refused)
             return CodeOutcome.NO_MORE_CODES
-    sent = await (codes.send(hold.email) if sender is None
-                  else codes.send(hold.email, sender=sender))
-    return CodeOutcome.SENT if sent is True else CodeOutcome.NOT_SENT
+    sent = False
+    try:
+        sent = await (codes.send(hold.email) if sender is None
+                      else codes.send(hold.email, sender=sender)) is True
+    finally:
+        if not sent and rules.unlimited_tries is not True:
+            await store.give_back("codes", hold, "person")
+    return CodeOutcome.SENT if sent else CodeOutcome.NOT_SENT
 
 
 async def start_code_hold(store: CodeHoldStore, codes: CodeService, rules: CodeHoldRules, *,
                           tenant_id: str, identity_id: str, email: str, name: str = "",
                           sender: Any = None, replace_live: bool = False) -> CodeOutcome:
-    """Open a hold for this person in this company and send the first code: ``SENT`` or
-    ``NOT_SENT``, and the hold is open; ``NOT_STARTED``, ``NO_MORE_CODES`` or ``LOCKED``, and no
-    hold was opened.
+    """Open a hold for this person in this company and send the first code. Only ``SENT`` leaves
+    this hold open: after any other outcome, or an exception of the code service, which is raised
+    again, nobody waits for a code that never went, and the person may begin again at once.
 
     Whether the address gives the right to one is the caller's question, asked before
     (``company_domain_matches``). ``sender`` is handed to the code service as it is, for a company
@@ -326,9 +346,12 @@ async def start_code_hold(store: CodeHoldStore, codes: CodeService, rules: CodeH
     view = rules.codes_of(codes, hold)
     if not await store.open(hold, replace_live=replace_live):
         return CodeOutcome.NOT_STARTED
-    outcome = await _ask_for_code(view, hold, store, rules, sender)
-    if outcome in (CodeOutcome.LOCKED, CodeOutcome.NO_MORE_CODES):
-        await store.clear(tenant_id, identity_id)       # nobody waits for a code that never went
+    outcome = None
+    try:
+        outcome = await _ask_for_code(view, hold, store, rules, sender)
+    finally:
+        if outcome is not CodeOutcome.SENT:
+            await store.clear(tenant_id, identity_id)
     return outcome
 
 

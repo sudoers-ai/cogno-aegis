@@ -100,6 +100,27 @@ async def test_counts_in_flight_together_are_all_different(store):
         range(1, 21))
 
 
+async def test_one_is_taken_back_from_a_live_count_and_its_end_stays(store, clock):
+    await store.incr("n", 30)
+    await store.incr("n", 30)
+    clock.now += 20
+    await store.decr("n")
+    assert await store.get("n") == "1" and await store.incr("n", 30) == 2
+    clock.now += 10
+    assert await store.get("n") is None
+
+
+async def test_nothing_is_taken_back_from_a_count_that_is_over_or_at_zero(store, clock):
+    await store.decr("n")                                           # it never began
+    assert await store.get("n") is None and await store.incr("n", 30) == 1
+    await store.decr("n")
+    await store.decr("n")
+    assert await store.incr("n", 30) == 1
+    clock.now += 30
+    await store.decr("n")
+    assert await store.exists("n") is False and await store.incr("n", 30) == 1
+
+
 @pytest.mark.parametrize("ttl", [0, -1, None, True, float("nan"), float("inf")], ids=str)
 @pytest.mark.parametrize("call", ["set", "add", "incr"])
 async def test_nothing_is_kept_without_an_end(store, call, ttl):
