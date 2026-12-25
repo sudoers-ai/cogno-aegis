@@ -4,6 +4,7 @@ The oracle is the application with no guard. Whatever it serves on a guarded rou
 was written, a stranger in front of the guard is refused; and what it serves on an open route comes
 through as it was, unless the path is one that may lead somewhere else (:func:`_climbs`)."""
 
+import asyncio
 import itertools
 import random
 import re
@@ -61,18 +62,43 @@ def _routes():
 
 
 async def _get(app, path, root="", method="GET", headers=()):
-    """``(status, headers, body)`` for a stranger."""
-    sent = []
+    """``(status, headers, body)`` for a stranger. ``receive`` answers as a server's does: the request
+    once, and then nothing until the answer is complete. One that never waits holds the event loop, and
+    an application that listens for its caller while it answers has no turn to do it in."""
+    sent, answered = [], asyncio.Event()
+    request = iter([{"type": "http.request", "body": b"", "more_body": False}])
 
     async def send(message):
         sent.append(message)
+        if message["type"] == "http.response.body" and not message.get("more_body", False):
+            answered.set()
 
     async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
+        for message in request:
+            return message
+        await answered.wait()
+        return {"type": "http.disconnect"}
     await app({"type": "http", "method": method, "path": path, "root_path": root, "headers": headers,
                "query_string": b"", "client": ("203.0.113.9", 1), "server": ("a.example.com", 80),
                "scheme": "http", "http_version": "1.1"}, receive, send)
     return sent[0]["status"], dict(sent[0]["headers"]), b"".join(m.get("body", b"") for m in sent[1:])
+
+
+async def test_an_application_that_listens_for_its_caller_has_its_turn_to_answer():
+    """Starlette sends a file so from 1.8.0 on. Counted, not timed: a ``receive`` that never waits is
+    asked ten times here, and without end there. The guard hands on the one it was given."""
+    heard = []
+
+    async def listens(scope, receive, send):
+        async def listen():
+            while len(heard) < 10 and "http.disconnect" not in heard:
+                heard.append((await receive())["type"])
+        listening = asyncio.create_task(listen())
+        await asyncio.sleep(0)
+        await _says(OPEN)(scope, receive, send)
+        await listening
+    assert (await _get(InternalOnlyMiddleware(listens, paths=["/closed"]), "/open"))[2] == OPEN
+    assert heard == ["http.request", "http.disconnect"]
 
 
 class _Rooted:
