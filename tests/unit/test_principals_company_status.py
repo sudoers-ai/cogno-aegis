@@ -1,5 +1,6 @@
 """A company that cannot be confirmed active is switched off."""
 
+from inspect import signature
 from types import SimpleNamespace
 
 import pytest
@@ -67,7 +68,22 @@ async def test_a_store_nobody_passed():
 @pytest.mark.parametrize("tenant_id", ["", "  ", None, 7], ids=repr)
 async def test_a_company_nobody_named(tenant_id):
     store = Store(config())
-    assert await company_disabled(store, tenant_id, flag=FLAG) is True and store.asked == []
-    assert await company_disabled(store, tenant_id, flag=FLAG, serve_blank_id=1) is True
-    assert await company_disabled(store, tenant_id, flag=FLAG, serve_blank_id=True) is False
-    assert store.asked == [tenant_id]
+    for served_alone in (False, True):
+        assert await company_disabled(store, tenant_id, flag=FLAG, serve_without_store=served_alone) is True
+    assert store.asked == []
+
+
+async def test_a_company_the_store_does_not_know():
+    class Known(Store):
+        async def get(self, tenant_id):
+            return {"acorn": config()}.get(tenant_id)
+
+    for unknown in ("birch", "acorn ", "Acorn"):
+        assert await company_disabled(Known(None), unknown, flag=FLAG) is True
+        assert await company_disabled(Known(None), unknown, flag=FLAG, serve_without_store=True) is True
+    assert await company_disabled(Known(None), "acorn", flag=FLAG) is False
+
+
+def test_serving_without_a_store_is_the_one_option():
+    options = [p.name for p in signature(company_disabled).parameters.values() if p.default is not p.empty]
+    assert options == ["serve_without_store"]
