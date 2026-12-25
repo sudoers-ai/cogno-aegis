@@ -693,6 +693,27 @@ async def test_a_company_and_a_person_are_never_read_as_another_pair(world):
         assert await world.say("000000", tenant, who) is CodeOutcome.LOCKED
 
 
+async def test_what_a_person_has_used_in_one_company_is_not_used_in_another(world):
+    world.rules = replace(world.rules, max_codes_per_mailbox=9)
+    await world.start("acme")
+    assert [await world.say("000000", "acme") for _ in range(4)][-1] is CodeOutcome.LOCKED
+    assert await world.start("bravo") is CodeOutcome.SENT
+    assert await world.say("resend", "bravo") is CodeOutcome.SENT
+    assert [await world.say("000000", "bravo") for _ in range(2)] == [CodeOutcome.WRONG] * 2
+    assert await world.say(world.code, "bravo") is CodeOutcome.GRANTED
+    assert world.given == [("bravo", "v1")]
+
+
+@pytest.mark.parametrize("tenant", ["", " "], ids=repr)
+async def test_a_hold_that_names_no_company_is_an_error_and_never_a_count_of_everybody(world, tenant):
+    hold = CodeHold("v1", tenant, ANA, created_at=world.clock())
+    for text in ("111111", "resend"):
+        with pytest.raises(ValueError, match="^tenant_id is required"):
+            await answer_code_hold(hold, text, store=world.holds, codes=world.codes,
+                                   rules=world.rules, on_verified=world.on_verified)
+    assert world.codes.asked == [] and world.codes.mails == [] and world.given == []
+
+
 async def test_a_count_lasts_so_many_seconds_from_its_first_whatever_comes_later():
     world = World(count_seconds=1000, max_tries=9)
     await world.start()
