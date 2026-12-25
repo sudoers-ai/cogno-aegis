@@ -348,7 +348,21 @@ async def test_a_blank_id_is_nobodys():
     assert (await loose.get("acorn", "")).label == "Nara"
 
 
-@pytest.mark.parametrize("token", ["", "  ", None], ids=repr)
+#: No key and no token, to `cogno_aegis.is_blank_secret`: whoever sends one shows nothing.
+NO_SECRET = ["\0", "\0" * 32, "\u200b", "\ufeff\0", " \0\u00ad\t"]
+
+
+@pytest.mark.parametrize("blank", NO_SECRET, ids=ascii)
+async def test_a_key_or_a_token_of_blanks_is_none(blank):
+    with pytest.raises(ValueError):
+        ApiKeyTenantResolver({"key-a": "acorn", blank: "birch"})
+    store = InMemoryIdentityStore()
+    with pytest.raises(ValueError):
+        await store.upsert("acorn", Caller("Nara", "OWNER", user_id="u-9"), token=blank)
+    assert await store.get("acorn", "u-9") is None and await store.get_by_token(blank) is None
+
+
+@pytest.mark.parametrize("token", ["", "  ", None, *NO_SECRET], ids=ascii)
 def test_a_blank_token_opens_nobody(token):
     with pytest.raises(ValueError):
         InMemoryIdentityStore().add(token, Caller("Nara", "OWNER"))

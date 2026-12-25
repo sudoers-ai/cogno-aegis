@@ -28,6 +28,7 @@ from dataclasses import replace
 from typing import (Any, Callable, Collection, Dict, List, Mapping, Optional, Protocol, Tuple,
                     runtime_checkable)
 
+from cogno_aegis.hmac_auth import is_blank_secret
 from cogno_aegis.principals.errors import RequestRefused, ReservedIdError
 from cogno_aegis.principals.roles import RoleSet
 
@@ -134,10 +135,10 @@ class ApiKeyTenantResolver:
 
     def __init__(self, by_key: Mapping[str, str], *, key_field: str = "api_key",
                  tenant_field: str = "tenant_id", serve_unknown_keys_as: Optional[str] = None) -> None:
-        for text in (*by_key.keys(), *by_key.values(),
-                     *(() if serve_unknown_keys_as is None else (serve_unknown_keys_as,))):
-            if not isinstance(text, str) or not text.strip():
-                raise ValueError("neither a key nor a company id can be blank")
+        companies = (*by_key.values(), *(() if serve_unknown_keys_as is None else (serve_unknown_keys_as,)))
+        if (any(not isinstance(key, str) or is_blank_secret(key) for key in by_key)
+                or any(not isinstance(one, str) or not one.strip() for one in companies)):
+            raise ValueError("neither a key nor a company id can be blank")
         self._by_digest = {self._digest(key): tenant for key, tenant in by_key.items()}
         self._key_field = key_field
         self._tenant_field = tenant_field
@@ -294,7 +295,7 @@ class InMemoryIdentityStore:
 
     def add(self, token: str, identity: Any) -> None:
         """Make ``token`` open ``identity`` without writing a row."""
-        if not isinstance(token, str) or not token.strip():
+        if not isinstance(token, str) or is_blank_secret(token):
             raise ValueError("a token cannot be blank")
         self._by_token[token] = identity
 
@@ -326,9 +327,12 @@ class InMemoryIdentityStore:
 
     async def upsert(self, tenant_id: str, identity: Any, *, token: str = "") -> None:
         """Write the row. An empty ``token`` keeps the one there is: an edit that says nothing of the
-        credential must not drop it."""
+        credential must not drop it. One that is only blanks (:func:`cogno_aegis.is_blank_secret`) is a
+        ``ValueError``."""
         if not self._named(tenant_id, identity.user_id):
             raise ValueError("an identity needs its company and its id")
+        if token and is_blank_secret(token):
+            raise ValueError("a token cannot be blank")
         key = (tenant_id, identity.user_id)
         if token and not self._loose and self._holder.get(token, key) != key:
             raise ValueError("this token belongs to another identity")

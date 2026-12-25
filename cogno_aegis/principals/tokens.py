@@ -16,6 +16,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable, ClassVar, Mapping, Optional, Sequence, Tuple
 
+from cogno_aegis.hmac_auth import is_blank_secret
 from cogno_aegis.principals.errors import MissingPackageError, TokenRefused
 
 logger = logging.getLogger(__name__)
@@ -95,15 +96,16 @@ class LoginClaims:
 
 
 def check_secret(value: Any, what: str, *, needed: int, allow_short: Any, holder: str) -> None:
-    """``ValueError`` for a secret the host configured that is blank, is not text or has fewer than
-    ``needed`` bytes, naming ``what`` it is and never what it holds.
+    """``ValueError`` for a secret the host configured that is blank
+    (:func:`cogno_aegis.is_blank_secret`: a key of NULs is the empty key, whatever its length), is not
+    text or has fewer than ``needed`` bytes, naming ``what`` it is and never what it holds.
 
     ``allow_short``, when it is the literal ``True``, lets a short one through. It is logged each
     time, short or not, with the class that holds the secret and nothing about it, its length included:
     the option somebody left on is seen, and whoever reads the log is not told how much there is to
     guess."""
     try:
-        size = len(value.encode("utf-8")) if isinstance(value, str) and value.strip() else 0
+        size = len(value.encode("utf-8")) if isinstance(value, str) and not is_blank_secret(value) else 0
     except UnicodeError:
         size = 0
     if not size:

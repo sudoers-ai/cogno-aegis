@@ -3,17 +3,21 @@
 import base64
 import builtins
 import json
+import sys
 import time
 from types import SimpleNamespace
 
 import jwt
 import pytest
 
-from cogno_aegis import AegisError
+from cogno_aegis import AegisError, is_blank_secret
 from cogno_aegis.principals import (
+    AccessGuard,
     LoginClaims,
+    LoginRoles,
     MissingPackageError,
     Principal,
+    RouteTable,
     TokenRefused,
     TokenVerifier,
     token_claims,
@@ -145,6 +149,30 @@ def test_a_secret_that_is_not_one(secret):
     with pytest.raises(ValueError) as caught:
         TokenVerifier(secret, audience="desk", unsafe_allow_short_secret=True)
     assert str(caught.value) == "the secret must be a text that is not blank"
+
+
+#: Every character that is blank to `is_blank_secret`, and forms that mix them. Long enough for any
+#: algorithm: it is what they are made of that refuses them, and not their length.
+BLANK = [char * 64 for char in map(chr, range(sys.maxunicode + 1)) if is_blank_secret(char)]
+BLANK += ["\0" * 32, "\0" * 65, " \0" * 32, "\0\u200b" * 32, "\ufeff" + "\0" * 64, " \0\u200b\t\u00a0" * 16]
+
+
+def test_a_secret_of_blanks_is_no_secret_whichever_they_are(caplog):
+    """To HMAC a key of NULs is the empty key, so anybody could sign for the platform with it."""
+    assert "\0" * 64 in BLANK and "\u200b" * 64 in BLANK and " " * 64 in BLANK and len(BLANK) > 100
+    built = []
+    for secret in BLANK:
+        for holder in (lambda **short: TokenVerifier(secret, audience="desk", algorithms=("HS512",), **short),
+                       lambda **short: AccessGuard(roles=LoginRoles(admin="OWNER", platform=frozenset({"OPERATOR"})),
+                                                   routes=RouteTable(), service_key=secret,
+                                                   unsafe_allow_short_service_key=bool(short))):
+            for short in ({}, {"unsafe_allow_short_secret": True}):
+                try:
+                    built.append((ascii(secret[:5]), holder(**short)))
+                except ValueError as refusal:
+                    assert str(refusal).endswith(" must be a text that is not blank")
+    assert (len(built), built[:3]) == (0, []) and caplog.records == []
+    assert TokenVerifier("\0" * 63 + "k", audience="desk", algorithms=("HS512",))   # poor, and a secret
 
 
 def test_a_short_secret_is_only_by_the_named_option():
