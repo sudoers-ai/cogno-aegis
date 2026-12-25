@@ -40,7 +40,7 @@ MIN_SERVICE_KEY_BYTES = 32
 @dataclass(frozen=True)
 class RouteCall:
     """One request, as the guard sees it: the method, the route's TEMPLATE (never the address that
-    was typed) and every company it names.
+    was typed, and with every mount and prefix the route is served under) and every company it names.
 
     ``body_tenants`` is ``None`` when nobody read the body, or nobody could: an unknown answer, which
     a route of :attr:`RouteTable.body_scoped` refuses."""
@@ -61,7 +61,9 @@ class RouteCall:
 @dataclass(frozen=True)
 class RouteTable:
     """Which question each route of the host is asked. A route in no list needs a global
-    administrator, so an empty table opens nothing to anybody else.
+    administrator, so an empty table opens nothing to anybody else. A template is the whole path, as
+    the outermost application serves it: ``/internal/plans``, for ``/plans`` in a router that is
+    included, or an application that is mounted, under ``/internal``.
 
     * ``tenant_fragments`` — a template that contains one is about the company in its path: a global
       administrator, or somebody of that company;
@@ -300,6 +302,11 @@ class AccessGuard:
         except Exception as exc:  # noqa: BLE001 — a door that cannot answer covers nothing
             logger.warning("event=call_check_failed error=%s", type(exc).__name__)
             return False, False
+
+    def unknown_route(self, principal: Any, call: RouteCall) -> AccessRefused:
+        """The refusal, to raise, of a request nobody can tell the route of: no list can be asked, so
+        there is no answer for anybody, the platform included."""
+        return self._forbidden("route", principal, call, "forbidden: unknown route")
 
     # ── saying no ────────────────────────────────────────────────────────────────────
     def _denied(self, reason: str, detail: str = "invalid credential", *,

@@ -11,6 +11,7 @@ What the library fixes is the direction of every doubt, which is a refusal.
 * :mod:`~cogno_aegis.principals.login` — the login behind the token, read again;
 * :mod:`~cogno_aegis.principals.guard` — may this caller make this call;
 * :mod:`~cogno_aegis.principals.fastapi_auth` — the guard as dependencies (``fastapi`` extra);
+* :mod:`~cogno_aegis.principals.request_path` — the full path of a route, with its mounts and prefixes;
 * :mod:`~cogno_aegis.principals.internal_calls` — a credential that lives for one call;
 * :mod:`~cogno_aegis.principals.marking` — who may give or take a role or a persona;
 * :mod:`~cogno_aegis.principals.grants` — who may reach a persona that administers;

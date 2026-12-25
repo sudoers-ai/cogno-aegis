@@ -9,6 +9,10 @@ They compose (``require_tenant_admin(require_active_login(auth, …), …)``) an
 once per request. A dependency of a router runs before the endpoint. It reads the body of a route of
 ``body_scoped`` and of no other, after the credential, and the endpoint can read it again.
 
+The guard is asked about the FULL path of the route, so the templates of a :class:`RouteTable` are
+written with the prefix of the router and the path of the mount. A request whose full path cannot be
+told is a ``403`` for everybody, whatever its own end is.
+
 Needs the ``fastapi`` extra. The import is inside each function, so this module loads without it.
 """
 
@@ -22,6 +26,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from cogno_aegis.principals.errors import AccessRefused, MissingPackageError, NoCredentialError
 from cogno_aegis.principals.guard import AccessGuard, RouteCall
 from cogno_aegis.principals.login import ActiveLoginCheck
+from cogno_aegis.principals.request_path import full_template
 from cogno_aegis.principals.tokens import LoginClaims, Principal
 
 #: What the functions below return: a dependency for ``Depends``.
@@ -46,17 +51,25 @@ def _answer(refused: AccessRefused) -> Exception:
 
 
 def route_call(request: Any, *, tenant_param: str = "tenant_id") -> RouteCall:
-    """What a guard asks about ``request``: its method, the template of the route that answers it
-    and the companies under ``tenant_param`` in the path and in the query, each time it is repeated.
-    No route is the empty template, which is in no list. For the body, :func:`body_tenants`.
+    """What a guard asks about ``request``: its method, the FULL template of the route that answers it
+    (:func:`~cogno_aegis.principals.request_path.full_template`: every mount and every prefix, and not
+    a proxy's) and the companies under ``tenant_param`` in the path and in the query, each time it is
+    repeated. A route nobody can tell is the empty template. For the body, :func:`body_tenants`.
 
     A company that a route reads under another name, or in a header, is not seen here: its endpoint
     compares it with the principal's."""
     in_path = request.path_params.get(tenant_param)
-    return RouteCall(method=request.method,
-                     template=getattr(request.scope.get("route"), "path", "") or "",
+    return RouteCall(method=request.method, template=full_template(request),
                      path_tenant=None if in_path is None else str(in_path),
                      query_tenants=tuple(request.query_params.getlist(tenant_param)))
+
+
+def _known_call(request: Any, guard: AccessGuard, principal: Principal, tenant_param: str) -> RouteCall:
+    """:func:`route_call`, or the refusal of a route nobody can tell: no list could be asked about it."""
+    call = route_call(request, tenant_param=tenant_param)
+    if not call.template:
+        raise guard.unknown_route(principal, call)
+    return call
 
 
 async def body_tenants(request: Any, *, tenant_param: str = "tenant_id") -> Optional[Tuple[str, ...]]:
@@ -100,10 +113,10 @@ def make_access_dependency(guard: AccessGuard, *, tenant_param: str = "tenant_id
 
     async def _guard(request: Request,
                      principal: Principal = Depends(_authenticate)) -> Principal:
-        call = route_call(request, tenant_param=tenant_param)
-        if call.template in guard.routes.body_scoped:
-            call = replace(call, body_tenants=await body_tenants(request, tenant_param=tenant_param))
         try:
+            call = _known_call(request, guard, principal, tenant_param)
+            if call.template in guard.routes.body_scoped:
+                call = replace(call, body_tenants=await body_tenants(request, tenant_param=tenant_param))
             return guard.authorize(principal, call)
         except AccessRefused as refused:
             raise _answer(refused) from None
@@ -122,8 +135,8 @@ def require_tenant_admin(auth: AccessDependency, guard: AccessGuard, *,
 
     async def _tenant_admin(request: Request,
                             principal: Principal = Depends(auth)) -> Principal:
-        call = route_call(request, tenant_param=tenant_param)
         try:
+            call = _known_call(request, guard, principal, tenant_param)
             guard.require_tenant_admin(principal, call.path_tenant, call)
         except AccessRefused as refused:
             raise _answer(refused) from None

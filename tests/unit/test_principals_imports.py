@@ -25,7 +25,7 @@ print(len(names))
 def test_every_module_imports_without_an_extra():
     done = subprocess.run([sys.executable, "-c", CHECK], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
-    assert int(done.stdout) == 11
+    assert int(done.stdout) == 12
 
 
 def test_everything_that_is_exported_is_there_once():

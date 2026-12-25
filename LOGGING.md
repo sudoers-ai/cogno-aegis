@@ -49,8 +49,9 @@ signatures, plaintext, or the user input they screen.
   A host that wants them in its audit reads them from the exception its `on_refused` receives.
   - `.guard` — `event=access_denied` (a 401; `reason`: `missing_credential`, `invalid_credential`,
     `call_invalid`, `expired`, `bad_signature` or `malformed`; `error`: a class, or `none`);
-    `event=access_forbidden` (a 403; `scope`: `tenant`, `global`, `role`, `call` or `credential`;
-    `method`: a known one, or `other`; `route`: the template); `event=call_check_failed` (with
+    `event=access_forbidden` (a 403; `scope`: `tenant`, `global`, `role`, `call`, `credential`, or
+    `route` when the full path of the route cannot be told; `method`: a known one, or `other`;
+    `route`: the full template); `event=call_check_failed` (with
     `error`: the door of a per-call credential could not answer, and the call was refused).
   - `.tokens` — `event=short_secret_allowed` (each time a guard or a verifier is built with the option
     that accepts a short secret; `class`: which of the two, `bytes`: how long it is, never what).
