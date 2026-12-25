@@ -270,6 +270,44 @@ async def test_who_may_have_no_code_takes_none_from_the_others(world):
     assert await world.start(who="v3", email="bia@a.example") is CodeOutcome.SENT
 
 
+@pytest.mark.parametrize("limit", ["mailbox", "company"])
+async def test_a_refusal_that_is_the_traffic_of_others_costs_the_person_nothing(world, caplog,
+                                                                                limit):
+    """Refused again and again by a count that others filled, the person has every code of theirs
+    once it ends, and not an hour after the last refusal."""
+    world.rules = CodeHoldRules(**{"scope": scoped, "max_tries": 5, "max_codes": 3,
+                                   "max_codes_per_mailbox": 99, "max_codes_per_company": 99,
+                                   f"max_codes_per_{limit}": 4})
+    for n in range(4):
+        assert await world.start(who=f"w{n}") is CodeOutcome.SENT
+    world.clock.now += HOUR / 2
+    for _ in range(5):
+        assert await world.start() is CodeOutcome.NO_MORE_CODES
+        assert await world.holds.get("acme", "v1") is None
+    assert "limit=person" not in caplog.text and f"tenant=acme limit={limit}" in caplog.text
+    world.clock.now += HOUR / 2
+    assert await world.start() is CodeOutcome.SENT
+    assert [await world.say("resend") for _ in range(3)] == [CodeOutcome.SENT] * 2 + [
+        CodeOutcome.NO_MORE_CODES]
+
+
+@pytest.mark.parametrize("kept", ["many", "", [5]], ids=repr)
+@pytest.mark.parametrize("whose", ["person", "mailbox", "company"])
+async def test_a_count_of_codes_that_cannot_be_read_is_a_limit_reached(world, whose, kept, caplog):
+    read, counted = world.kv.get, []
+
+    async def get(key):
+        return kept if key.startswith(f"#codes:{whose}:") else await read(key)
+
+    async def incr(key, ttl):
+        counted.append(key)
+        return 1
+
+    world.kv.get, world.kv.incr = get, incr
+    assert await world.start() is CodeOutcome.NO_MORE_CODES
+    assert world.codes.mails == [] and counted == [] and f"limit={whose}" in caplog.text
+
+
 @pytest.mark.parametrize("seconds,a_day", [(3600, 5 * 24), (900, 5 * 4 * 24)])
 async def test_how_many_guesses_a_person_has_in_a_day(seconds, a_day):
     """Whoever writes a code every ten seconds, and begins again as soon as they may."""

@@ -16,7 +16,8 @@ The code itself — made, sent, compared, spent — belongs to the host's code s
 * **A bounded number of tries and of codes in a time.** A person has so many of each every
   ``count_seconds``, a mailbox and a company so many codes, and no new hold, new code or new person
   gives one back. Each is counted BEFORE it is used, in one step, so tries in flight together cannot
-  all read a count none of them has raised.
+  all read a count none of them has raised. The limits of a code are all asked first: a person whom
+  the traffic of others leaves without one has lost none of theirs.
 * **One right answer is granted once.** Whoever sent it takes the hold out of the store, in one
   step, BEFORE the host is asked to give anything: of right answers in flight together one is
   ``GRANTED``, however the code service compares them.
@@ -246,20 +247,22 @@ class CodeHoldStore:
             return hold.tenant_id
         return self._key(hold.tenant_id, hold.identity_id)
 
+    def _count_key(self, what: str, hold: CodeHold, whose: str) -> str:
+        return f"#{what}:{whose}:{self._whose(hold, whose)}"
+
     async def count(self, what: str, hold: CodeHold, whose: str, most: int, seconds: int) -> bool:
         """Count one more ``what``, in one step; is it within ``most``? A store that answers
         anything but a whole number from one up has counted nothing, and that is no."""
-        made = await self._store.incr(f"#{what}:{whose}:{self._whose(hold, whose)}",
-                                      max(seconds, self._ttl))
+        made = await self._store.incr(self._count_key(what, hold, whose), max(seconds, self._ttl))
         if isinstance(made, bool) or not isinstance(made, int) or made < 1:
             logger.warning("event=code_hold_count_unreadable error=%s", type(made).__name__)
             return False
         return made <= most
 
-    async def tries_are_over(self, hold: CodeHold, most: int) -> bool:
-        """Has the person had ``most`` tries? It counts nothing, and a count that cannot be read is
-        a yes."""
-        made = await self._store.get(f"#tries:person:{self._whose(hold, 'person')}")
+    async def is_spent(self, what: str, hold: CodeHold, whose: str, most: int) -> bool:
+        """Has this count of ``what`` reached ``most``? It counts nothing, and a count that cannot
+        be read is a yes."""
+        made = await self._store.get(self._count_key(what, hold, whose))
         try:
             return made is not None and not int(made) < most
         except (ValueError, TypeError):
@@ -277,18 +280,31 @@ def _hold_of(record: Any) -> CodeHold:
     return hold
 
 
+async def _count_a_code(hold: CodeHold, store: CodeHoldStore, rules: CodeHoldRules) -> str:
+    """Count one more code for this hold, or answer whose limit refuses it. Every limit is asked
+    before anything is counted, so a refusal by one of them costs nothing of the others."""
+    limits = (("person", rules.max_codes), ("mailbox", rules.max_codes_per_mailbox),
+              ("company", rules.max_codes_per_company))
+    for whose, most in limits:
+        if await store.is_spent("codes", hold, whose, most):
+            return whose
+    for whose, most in limits:
+        if not await store.count("codes", hold, whose, most, rules.count_seconds):
+            return whose
+    return ""
+
+
 async def _ask_for_code(codes: Any, hold: CodeHold, store: CodeHoldStore, rules: CodeHoldRules,
                         sender: Any) -> CodeOutcome:
     """One more code for this hold, where its person, its mailbox and its company may have one."""
     if rules.unlimited_tries is not True:
-        if await store.tries_are_over(hold, rules.max_tries):
+        if await store.is_spent("tries", hold, "person", rules.max_tries):
             return CodeOutcome.LOCKED
-        for whose, most in (("person", rules.max_codes), ("mailbox", rules.max_codes_per_mailbox),
-                            ("company", rules.max_codes_per_company)):
-            if not await store.count("codes", hold, whose, most, rules.count_seconds):
-                logger.warning("event=code_hold_no_more_codes tenant=%s limit=%s",
-                               hold.tenant_id, whose)
-                return CodeOutcome.NO_MORE_CODES
+        refused = await _count_a_code(hold, store, rules)
+        if refused:
+            logger.warning("event=code_hold_no_more_codes tenant=%s limit=%s",
+                           hold.tenant_id, refused)
+            return CodeOutcome.NO_MORE_CODES
     sent = await (codes.send(hold.email) if sender is None
                   else codes.send(hold.email, sender=sender))
     return CodeOutcome.SENT if sent is True else CodeOutcome.NOT_SENT
