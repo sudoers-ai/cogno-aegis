@@ -1,0 +1,295 @@
+"""
+cogno_aegis.principals.guard — may this caller make this call?
+
+Two questions, asked in this order for every request:
+
+* :meth:`AccessGuard.authenticate` — who is it? A per-call credential (:class:`CallDoor`), the
+  service's own key, or the signed token of a login.
+* :meth:`AccessGuard.authorize` — may it make THIS call? Which company it may touch, and what it may
+  do there. The routes are the host's (:class:`RouteTable`) and a route that is in no list is the
+  platform's alone, so one that is added tomorrow is born closed.
+
+Nothing here knows an HTTP framework: a refusal is an :class:`AccessRefused` with the status and the
+sentence to answer with. :mod:`cogno_aegis.principals.fastapi_auth` turns both into dependencies.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, fields, replace
+from typing import Any, Callable, FrozenSet, Optional, Protocol, Sequence, Tuple
+
+from cogno_aegis.hmac_auth import compare_secret
+from cogno_aegis.principals.errors import AccessRefused, NoCredentialError, TokenRefused
+from cogno_aegis.principals.login import RefusalHook, tell
+from cogno_aegis.principals.roles import LoginRoles
+from cogno_aegis.principals.tokens import (CREDENTIAL_JWT, CREDENTIAL_MASTER_KEY, Principal,
+                                           TokenVerifier, secret_bytes)
+
+logger = logging.getLogger(__name__)
+
+#: The methods that do not write. Any other, one nobody has heard of included, is a write.
+SAFE_METHODS: FrozenSet[str] = frozenset({"GET", "HEAD", "OPTIONS"})
+_KNOWN_METHODS = SAFE_METHODS | {"POST", "PUT", "PATCH", "DELETE"}
+
+
+@dataclass(frozen=True)
+class RouteCall:
+    """One request, as the guard sees it: the method, the route's TEMPLATE (never the address that
+    was typed) and every company it names."""
+
+    method: str
+    template: str
+    path_tenant: Optional[str] = None
+    query_tenants: Tuple[str, ...] = ()
+
+    @property
+    def tenants(self) -> Tuple[str, ...]:
+        """Every company the request names, in the query and in the path."""
+        return self.query_tenants + (() if self.path_tenant is None else (self.path_tenant,))
+
+
+@dataclass(frozen=True)
+class RouteTable:
+    """Which question each route of the host is asked. A route in no list needs a global
+    administrator, so an empty table opens nothing to anybody else.
+
+    * ``tenant_fragments`` — a template that contains one is about the company in its path: a global
+      administrator, or somebody of that company;
+    * ``self_fragments`` / ``self_suffixes`` — a template that contains, or ends with, one is about
+      the caller's own company, and the ENDPOINT keeps to it;
+    * ``catalogue_reads`` — templates anybody signed in may ``GET``: what the build ships, with
+      nothing of a company in it;
+    * ``body_scoped`` — templates that name the company in the body, where a guard cannot read it.
+      The ENDPOINT compares it with the caller's;
+    * ``query_scoped`` — templates that name it in the query, open to somebody of that company. A
+      request that names more than one is about none;
+    * ``open_reads`` — reads of a company that need no administrator of it. Every other read, and
+      every write, asks for one.
+    """
+
+    tenant_fragments: Tuple[str, ...] = ()
+    self_fragments: Tuple[str, ...] = ()
+    self_suffixes: Tuple[str, ...] = ()
+    catalogue_reads: FrozenSet[str] = frozenset()
+    body_scoped: FrozenSet[str] = frozenset()
+    query_scoped: FrozenSet[str] = frozenset()
+    open_reads: FrozenSet[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        for one in fields(self):
+            listed = getattr(self, one.name)
+            if isinstance(listed, (str, bytes)):
+                raise TypeError(f"{one.name} must be a list of paths, not one string")
+            if any(not isinstance(p, str) or not p.startswith("/") or p == "/" for p in listed):
+                raise ValueError(f"{one.name}: every entry must be a path that starts with '/'")
+            kept = tuple(listed) if one.name.startswith(("tenant", "self")) else frozenset(listed)
+            object.__setattr__(self, one.name, kept)
+
+    def about_a_tenant(self, template: str) -> bool:
+        return any(part in template for part in self.tenant_fragments)
+
+    def about_the_caller(self, template: str) -> bool:
+        return (any(part in template for part in self.self_fragments)
+                or any(template.endswith(end) for end in self.self_suffixes))
+
+
+class CallRegistry(Protocol):
+    """Where the per-call credentials of a door live
+    (:class:`cogno_aegis.principals.internal_calls.CallCredentials`)."""
+
+    prefix: str
+
+    def verify(self, token: Any) -> Any: ...
+
+
+@dataclass(frozen=True)
+class CallDoor:
+    """A door that mints a credential for ONE call and sends it back to this guard.
+
+    * ``registry`` — where its credentials are; a token with the registry's prefix is this door's
+      and nobody else's;
+    * ``credential`` — the name its principals carry;
+    * ``principal_of`` — ``grant -> Principal``;
+    * ``covers`` — ``(grant, call) -> bool``: is this the call it was minted for? Only the literal
+      ``True`` lets it through;
+    * ``settles`` — ``principal -> bool``: ``True`` when ``covers`` was the whole answer (a closed
+      list opened the route, not the role). Otherwise the ordinary questions are asked too;
+    * ``refusal`` — what a call it does not cover is answered with.
+    """
+
+    registry: CallRegistry
+    credential: str
+    principal_of: Callable[[Any], Principal]
+    covers: Callable[[Any, RouteCall], bool]
+    settles: Callable[[Principal], bool] = lambda principal: False
+    refusal: str = "forbidden: not this credential's call"
+
+
+class AccessGuard:
+    """The guard of a set of routes.
+
+    * ``roles`` and ``routes`` — the host's tables;
+    * ``service_key`` — a key whose holder is a global administrator and no login, so a long random
+      one (:func:`cogno_aegis.generate_secret`). Compared in constant time. ``None`` turns it off;
+    * ``tokens`` — checks the logins' signed tokens. ``None`` turns them off;
+    * ``doors`` — the per-call credentials it accepts;
+    * ``service_actor`` — the actor of whoever holds the service key;
+    * ``on_refused`` — called with every :class:`AccessRefused` before it is raised, for the host's
+      own audit line. It cannot change the answer.
+
+    A guard with no key, no tokens and no doors raises :class:`NoCredentialError`: an application
+    that forgot its secret must not start, and must not start open. ``closed=True`` builds one on
+    purpose: it takes no credential and refuses everybody."""
+
+    def __init__(self, *, roles: LoginRoles, routes: RouteTable, service_key: Optional[str] = None,
+                 tokens: Optional[TokenVerifier] = None, doors: Sequence[CallDoor] = (),
+                 service_actor: str = "service", closed: bool = False,
+                 on_refused: Optional[RefusalHook] = None) -> None:
+        if service_key is not None:
+            secret_bytes(service_key, "the service key")
+        doors = tuple(doors)
+        if (service_key is None and tokens is None and not doors) is not (closed is True):
+            raise NoCredentialError("a guard needs a key, a token verifier or a door, and a closed one "
+                                    "takes none")
+        prefixes = [door.registry.prefix for door in doors]
+        if any(not isinstance(p, str) or not p.strip() for p in prefixes) or any(
+                a.startswith(b) for i, a in enumerate(prefixes)
+                for j, b in enumerate(prefixes) if i != j):
+            raise ValueError("every door needs a prefix of its own")
+        names = [CREDENTIAL_JWT, CREDENTIAL_MASTER_KEY, *(door.credential for door in doors)]
+        if any(not isinstance(n, str) or not n.strip() for n in names) or len(set(names)) != len(names):
+            raise ValueError("every door needs a credential name of its own")
+        self._roles = roles
+        self._routes = routes
+        self._service_key = service_key
+        self._tokens = tokens
+        self._doors = doors
+        self._service_actor = service_actor
+        self._on_refused = on_refused
+
+    @property
+    def roles(self) -> LoginRoles:
+        return self._roles
+
+    def is_login(self, principal: Any) -> bool:
+        """Is there a login behind this principal, to be read again? The service key and the per-call
+        credentials have none. Anything else is taken for one, a principal that does not say what it
+        was authenticated by included."""
+        credential = getattr(principal, "credential", "")
+        return credential != CREDENTIAL_MASTER_KEY and all(
+            credential != door.credential for door in self._doors)
+
+    # ── who is it ────────────────────────────────────────────────────────────────────
+    def authenticate(self, token: Any) -> Principal:
+        """The principal behind a bearer ``token``. ``401`` for whoever cannot be told, and the
+        answer does not say why: only the log does, with a closed word."""
+        if not isinstance(token, str) or not token:
+            raise self._denied("missing_credential", "missing bearer credential")
+        for door in self._doors:
+            if token.startswith(door.registry.prefix):
+                return self._through(door, token)
+        if self._service_key is not None and _same(token, self._service_key):
+            return Principal(actor=self._service_actor, is_global_admin=True,
+                             credential=CREDENTIAL_MASTER_KEY)
+        if self._tokens is None:
+            raise self._denied("invalid_credential")
+        try:
+            return self._tokens.verify(token)
+        except TokenRefused as exc:
+            raise self._denied(exc.reason) from None
+
+    def _through(self, door: CallDoor, token: str) -> Principal:
+        error = ""
+        try:
+            grant = door.registry.verify(token)
+            if grant is not None:
+                return replace(door.principal_of(grant), credential=door.credential, grant=grant)
+        except Exception as exc:  # noqa: BLE001 — a grant nobody can read opens nothing
+            error = type(exc).__name__
+        raise self._denied("call_invalid", error=error)
+
+    # ── may it make this call ────────────────────────────────────────────────────────
+    def authorize(self, principal: Principal, call: RouteCall) -> Principal:
+        """``principal``, when it may make ``call``. Otherwise ``403``."""
+        known = principal.credential in (CREDENTIAL_JWT, CREDENTIAL_MASTER_KEY)
+        for door in self._doors:
+            if principal.credential == door.credential:
+                known = True
+                covered, settled = self._ask(door, principal, call)
+                if not covered:
+                    raise self._forbidden("call", principal, call, door.refusal)
+                if settled:
+                    return principal
+        if not known:
+            raise self._forbidden("credential", principal, call, "forbidden: unknown credential")
+
+        everywhere = principal.is_global_admin is True
+        about_a_tenant = self._routes.about_a_tenant(call.template)
+        about_the_caller = self._routes.about_the_caller(call.template)
+        if about_a_tenant:
+            if not (everywhere or _is_own(principal, call.path_tenant)):
+                raise self._forbidden("tenant", principal, call, "forbidden: outside tenant scope")
+        elif about_the_caller:
+            pass                                    # the endpoint keeps to the caller's company
+        elif call.method == "GET" and call.template in self._routes.catalogue_reads:
+            pass
+        elif call.template in self._routes.body_scoped:
+            pass                                    # the endpoint compares the body's company
+        elif not everywhere:
+            # By template and never by the mere presence of a company in the query: adding one's own
+            # to the address must not open a route whose PATH is about another.
+            own = bool(call.query_tenants) and all(_is_own(principal, t) for t in call.query_tenants)
+            if not (own and call.template in self._routes.query_scoped):
+                raise self._forbidden("global", principal, call, "forbidden: global-admin required")
+        # Which company was the first question. What the caller may do there is the second.
+        if call.method not in SAFE_METHODS or (
+                (about_a_tenant or about_the_caller) and call.template not in self._routes.open_reads):
+            tenant_id = call.path_tenant if about_a_tenant else principal.tenant_id
+            self.require_tenant_admin(principal, tenant_id, call)
+        return principal
+
+    def require_tenant_admin(self, principal: Any, tenant_id: Optional[str],
+                             call: Optional[RouteCall] = None) -> None:
+        """``403`` unless ``principal`` manages ``tenant_id`` (:meth:`LoginRoles.is_tenant_admin`)."""
+        if self._roles.is_tenant_admin(principal, tenant_id) is not True:
+            raise self._forbidden("role", principal, call, "forbidden: tenant admin required")
+
+    @staticmethod
+    def _ask(door: CallDoor, principal: Principal, call: RouteCall) -> Tuple[bool, bool]:
+        """What ``door`` says of the call: covered, and settled."""
+        try:
+            if principal.grant is None or door.covers(principal.grant, call) is not True:
+                return False, False
+            return True, door.settles(principal) is True
+        except Exception as exc:  # noqa: BLE001 — a door that cannot answer covers nothing
+            logger.warning("event=call_check_failed error=%s", type(exc).__name__)
+            return False, False
+
+    # ── saying no ────────────────────────────────────────────────────────────────────
+    def _denied(self, reason: str, detail: str = "invalid credential", *,
+                error: str = "") -> AccessRefused:
+        logger.warning("event=access_denied reason=%s error=%s", reason, error or "none")
+        return tell(self._on_refused, AccessRefused(401, detail, reason=reason, error=error))
+
+    def _forbidden(self, scope: str, principal: Any, call: Optional[RouteCall],
+                   detail: str) -> AccessRefused:
+        method = call.method if call is not None and call.method in _KNOWN_METHODS else "other"
+        logger.warning("event=access_forbidden scope=%s method=%s route=%s", scope, method,
+                       call.template if call is not None else "none")
+        return tell(self._on_refused, AccessRefused(
+            403, detail, reason="forbidden", scope=scope, principal=principal, call=call))
+
+
+def _is_own(principal: Principal, tenant_id: Optional[str]) -> bool:
+    """Is ``tenant_id`` the principal's own company? A company nobody named is nobody's."""
+    return (isinstance(tenant_id, str) and bool(tenant_id.strip())
+            and principal.tenant_id == tenant_id)
+
+
+def _same(presented: str, secret: str) -> bool:
+    """Constant-time equality in which a value that has no bytes matches nothing."""
+    try:
+        return compare_secret(presented, secret) is True
+    except UnicodeError:
+        return False

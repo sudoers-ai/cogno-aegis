@@ -8,7 +8,9 @@ What the library fixes is the direction of every doubt, which is a refusal.
   :class:`LoginRoles`). Unknown, blank or malformed is the least privileged;
 * :mod:`~cogno_aegis.principals.resolvers` — from a request to a caller and a company;
 * :mod:`~cogno_aegis.principals.tokens` — the signed token of a login (``jwt`` extra);
-* :mod:`~cogno_aegis.principals.login` — the login behind the token, read again.
+* :mod:`~cogno_aegis.principals.login` — the login behind the token, read again;
+* :mod:`~cogno_aegis.principals.guard` — may this caller make this call;
+* :mod:`~cogno_aegis.principals.fastapi_auth` — the guard as dependencies (``fastapi`` extra).
 """
 
 from cogno_aegis.principals.errors import (
@@ -20,6 +22,7 @@ from cogno_aegis.principals.errors import (
     ReservedIdError,
     TokenRefused,
 )
+from cogno_aegis.principals.guard import AccessGuard, CallDoor, RouteCall, RouteTable
 from cogno_aegis.principals.login import ActiveLoginCheck
 from cogno_aegis.principals.resolvers import (
     ApiKeyTenantResolver,
@@ -63,6 +66,11 @@ __all__ = [
     "TokenVerifier",
     "token_claims",
     "ActiveLoginCheck",
+    # the guard
+    "AccessGuard",
+    "RouteCall",
+    "RouteTable",
+    "CallDoor",
     # errors
     "AccessRefused",
     "CallRefused",
