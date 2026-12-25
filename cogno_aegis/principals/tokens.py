@@ -99,8 +99,9 @@ def check_secret(value: Any, what: str, *, needed: int, allow_short: Any, holder
     ``needed`` bytes, naming ``what`` it is and never what it holds.
 
     ``allow_short``, when it is the literal ``True``, lets a short one through. It is logged each
-    time, short or not, with the class that holds the secret and the length alone, so that an option
-    somebody left on is seen."""
+    time, short or not, with the class that holds the secret and nothing about it, its length included:
+    the option somebody left on is seen, and whoever reads the log is not told how much there is to
+    guess."""
     try:
         size = len(value.encode("utf-8")) if isinstance(value, str) and value.strip() else 0
     except UnicodeError:
@@ -108,7 +109,7 @@ def check_secret(value: Any, what: str, *, needed: int, allow_short: Any, holder
     if not size:
         raise ValueError(f"{what} must be a text that is not blank")
     if allow_short is True:
-        logger.warning("event=short_secret_allowed class=%s bytes=%d", holder, size)
+        logger.warning("event=short_secret_allowed class=%s", holder)
     elif size < needed:
         raise ValueError(f"{what} is shorter than {needed} bytes")
 

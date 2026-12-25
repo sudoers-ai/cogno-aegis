@@ -55,7 +55,7 @@ signatures, plaintext, or the user input they screen.
     `route`: the full template); `event=call_check_failed` (with
     `error`: the door of a per-call credential could not answer, and the call was refused).
   - `.tokens` — `event=short_secret_allowed` (each time a guard or a verifier is built with the option
-    that accepts a short secret; `class`: which of the two, `bytes`: how long it is, never what).
+    that accepts a short secret; `class`: which of the two, and never how long the secret is).
   - `.login` — `event=access_denied` (`reason`: `inactive_login`, or `claims_stale` with `fields`,
     the names of the claims that differ); `event=access_unavailable` (a 503; `reason`:
     `login_store_error`, with `error`); `event=refusal_hook_failed` (with `error`: the host's

@@ -165,7 +165,7 @@ def test_a_short_secret_that_was_allowed_works_and_is_logged_every_time(caplog):
         short = TokenVerifier(secret, audience="desk", unsafe_allow_short_secret=True)
         assert short.verify(mint(secret=secret)).actor == "login-1"
     assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
-        ("WARNING", f"event=short_secret_allowed class=TokenVerifier bytes={size}") for size in (31, 31, len(SECRET))]
+        ("WARNING", "event=short_secret_allowed class=TokenVerifier")] * 3
 
 
 @pytest.mark.parametrize("algorithms", [(), "HS256", None, ("none",), ("HS256", "none"), ("RS256",), ("HS256", "RS256"),

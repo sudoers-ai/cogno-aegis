@@ -150,7 +150,7 @@ def test_a_short_service_key_is_only_by_the_named_option_and_is_logged_every_tim
     assert short.authenticate("hidden-word").is_global_admin is True
     guard(unsafe_allow_short_service_key=True)
     assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
-        ("WARNING", f"event=short_secret_allowed class=AccessGuard bytes={size}") for size in (11, 11, len(KEY))]
+        ("WARNING", "event=short_secret_allowed class=AccessGuard")] * 3
     guard(service_key=None, tokens=Tokens(), unsafe_allow_short_service_key=True)
     assert len(caplog.records) == 3 and "hidden" not in caplog.text
 
