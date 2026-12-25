@@ -137,7 +137,8 @@ class Rig:
         self.app = SHAPES[shape](*made)
 
     async def ask(self, caller, method, path, query="", headers=(), body=b""):
-        """The status of the answer, and what was served."""
+        """The status of the answer, and what was served. ``receive`` answers as a server's does: the
+        request once, and then nothing until the answer is complete."""
         self.asked += 1
         self.served.clear()
         scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "path": path,
@@ -145,13 +146,19 @@ class Rig:
                  "headers": [(b"host", b"testserver"), (b"authorization", b"Bearer " + caller.encode()),
                              *((name.encode(), value.encode()) for name, value in headers)],
                  "client": ("127.0.0.1", 5000), "server": ("testserver", 80)}
-        status = []
+        status, answered = [], asyncio.Event()
+        request = iter([{"type": "http.request", "body": body, "more_body": False}])
 
         async def receive():
-            return {"type": "http.request", "body": body, "more_body": False}
+            for message in request:
+                return message
+            await answered.wait()
+            return {"type": "http.disconnect"}
 
         async def send(message):
             status.append(message.get("status"))
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                answered.set()
 
         try:
             await self.app(scope, receive, send)
@@ -215,6 +222,26 @@ def crossings(shape, seed, requests):
         return reached, crossed
 
     return asyncio.run(run())
+
+
+def test_an_application_that_listens_for_its_caller_has_its_turn_to_answer():
+    """Counted, not timed: a ``receive`` that never waits is asked ten times here, and without end by an
+    application that listens for its caller to leave while it answers."""
+    rig, heard = Rig("prefixes"), []
+
+    async def listens(scope, receive, send):
+        async def listen():
+            while len(heard) < 10 and "http.disconnect" not in heard:
+                heard.append((await receive())["type"])
+        listening = asyncio.create_task(listen())
+        await asyncio.sleep(0)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+        await listening
+
+    rig.app = listens
+    assert asyncio.run(rig.ask("owner of acorn", "GET", PLANS)) == (200, None)
+    assert heard == ["http.request", "http.disconnect"]
 
 
 @pytest.mark.parametrize("shape", SHAPES)

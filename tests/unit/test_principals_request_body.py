@@ -43,7 +43,8 @@ DOOR = CallDoor(registry=Registry(), credential="once", principal_of=lambda gran
 
 
 class Sender:
-    """A client that sends a body piece by piece and, in the end, ``stops`` without finishing it."""
+    """A client that sends a body piece by piece and then waits, as a server's ``receive`` does. One
+    that ``stops`` never says that the body is complete."""
 
     def __init__(self, pieces, *, stops=False, pause=0.0):
         self.pieces, self.stops, self.pause, self.sent = list(pieces), stops, pause, 0
@@ -51,7 +52,7 @@ class Sender:
     async def receive(self):
         await asyncio.sleep(self.pause)
         if not self.pieces:
-            await asyncio.sleep(3600)
+            await asyncio.Event().wait()
         piece = self.pieces.pop(0)
         self.sent += len(piece)
         return {"type": "http.request", "body": piece, "more_body": bool(self.pieces) or self.stops}
