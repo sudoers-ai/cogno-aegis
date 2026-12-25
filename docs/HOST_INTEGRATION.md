@@ -444,6 +444,18 @@ route, `dependencies=[Depends(guard)]`. A dependency runs after the router and a
 parsed: the route does not run, but another method still reads 405 and a broken body 422. Use the
 middleware for a route that may be closed.
 
+### What a host MUST do when it adopts the guards
+
+- **The metrics and the conversation go through a middleware, in every process that serves them.** Where
+  the application has a `/metrics`, you MUST list it in `InternalOnlyMiddleware`; where it has a `/chat`
+  that believes the tenant or the role it is sent, you MUST list it in `GatewayOnlyMiddleware`. A path
+  that is in no list is open, and nothing says so: ask for each one without the key, in a test of yours.
+- **The local collector gets a key.** A scraper on the same machine is a caller like any other: you MUST
+  give it the key (`Authorization: Bearer <key>`) before the guard goes live, or it reads 404 from then
+  on. Do not turn `local_without_key` on for it.
+- **The gateway gets the secret first.** You MUST have it send the header before the guard goes live, or
+  every conversation reads 401.
+
 ## 8. Login accounts
 
 `cogno_aegis.accounts` keeps who may log in. `InMemoryAccountStore` is for development and tests; a
