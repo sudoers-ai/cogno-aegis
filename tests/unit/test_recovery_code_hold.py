@@ -239,6 +239,20 @@ async def test_no_limit_only_by_name():
     assert await world.say(world.code) is CodeOutcome.GRANTED
 
 
+@pytest.mark.parametrize("made", [0, -1, None, True, 1.0, "1", b"1", float("nan"), [1]], ids=repr)
+async def test_a_store_that_does_not_count_lets_nothing_through(world, made, caplog):
+    await world.start()
+
+    async def broken(key, ttl):
+        return made
+
+    world.kv.incr = broken
+    assert await world.say(world.code) is CodeOutcome.LOCKED and world.given == []
+    assert await world.say("resend") is CodeOutcome.NO_MORE_CODES and len(world.codes.mails) == 1
+    assert await world.start(who="v2") is CodeOutcome.NO_MORE_CODES and world.codes.asked == []
+    assert f"event=code_hold_count_unreadable error={type(made).__name__}" in caplog.text
+
+
 @pytest.mark.parametrize("name", ["max_tries", "max_codes", "code_digits"])
 @pytest.mark.parametrize("value", [0, -1, None, True, 2.0, float("inf"), "3"], ids=repr)
 def test_the_numbers_of_the_rules_are_whole_and_above_zero(name, value):

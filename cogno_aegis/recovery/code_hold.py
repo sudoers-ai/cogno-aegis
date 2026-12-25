@@ -208,10 +208,15 @@ class CodeHoldStore:
     async def clear(self, tenant_id: str, identity_id: str) -> None:
         await self._store.delete(self._key(tenant_id, identity_id))
 
-    async def count(self, hold: CodeHold, what: str) -> int:
-        """Count one more ``what`` of this hold, in one step, and answer how many that makes."""
+    async def count(self, hold: CodeHold, what: str, most: int) -> bool:
+        """Count one more ``what`` of this hold, in one step; is it within ``most``? A store that
+        answers anything but a whole number from one up has counted nothing, and that is no."""
         key = self._key(hold.tenant_id, hold.identity_id)
-        return await self._store.incr(f"#{what}:{hold.created_at!r}:{key}", self._ttl)
+        made = await self._store.incr(f"#{what}:{hold.created_at!r}:{key}", self._ttl)
+        if isinstance(made, bool) or not isinstance(made, int) or made < 1:
+            logger.warning("event=code_hold_count_unreadable error=%s", type(made).__name__)
+            return False
+        return made <= most
 
 
 def _hold_of(record: Any) -> CodeHold:
@@ -227,7 +232,7 @@ def _hold_of(record: Any) -> CodeHold:
 
 async def _within(store: CodeHoldStore, hold: CodeHold, what: str, most: int,
                   rules: CodeHoldRules) -> bool:
-    return rules.unlimited_tries is True or await store.count(hold, what) <= most
+    return rules.unlimited_tries is True or await store.count(hold, what, most)
 
 
 async def _send(codes: Any, hold: CodeHold, sender: Any) -> CodeOutcome:

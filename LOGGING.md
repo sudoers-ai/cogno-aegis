@@ -28,7 +28,9 @@ signatures, plaintext, or the user input they screen.
   `locale` only — **never the matched text**).
 - `cogno_aegis.crypto` / `cogno_aegis.hmac_auth` — nothing.
 - `cogno_aegis.recovery.code_hold` — WARNING `event=code_hold_locked` (with `tenant`),
-  `event=code_hold_unreadable` (with the exception class in `error`).
+  `event=code_hold_unreadable` (with the exception class in `error`),
+  `event=code_hold_count_unreadable` (with the class of what the store answered in `error`:
+  the limit was taken for reached).
 - `cogno_aegis.recovery.reset` — WARNING `event=password_link_unreadable`,
   `event=password_link_kept` (both with the exception class in `error`).
 - `cogno_aegis.recovery.invites` — INFO `event=invite_changed` (with `action` and the
