@@ -33,6 +33,7 @@ read its key straight from environment variables. cogno-aegis inverts both:
 pip install cogno-aegis            # hmac + input-guard + recovery (stdlib only, zero deps)
 pip install "cogno-aegis[crypto]"  # + AES-256-GCM (pulls `cryptography`)
 pip install "cogno-aegis[oauth]"   # + the OAuth code exchange (pulls `httpx`)
+pip install "cogno-aegis[fastapi]" # + the gateway guard as a FastAPI dependency
 ```
 
 ## The primitives
@@ -197,6 +198,17 @@ The guarded paths answer whoever sends `Authorization: Bearer <key>`; everybody 
 a path that is not there, however the path was written. A caller on the same machine needs the key
 too: behind a reverse proxy or a tunnel every visitor looks local. `local_without_key=True` opens a
 door with no key to what looks local, for a machine where nothing relays requests.
+
+```python
+from cogno_aegis.asgi import GatewayOnlyMiddleware
+
+app.add_middleware(GatewayOnlyMiddleware, paths=["/turn"], secret=edge_secret, header="X-Edge-Key")
+```
+
+`GatewayOnlyMiddleware` is for a route that believes what the request says about its caller: 401
+without the secret. With no secret configured it answers the 404 of a path that is not there, to every
+method and body; only `open_without_secret=True`, the literal, opens it. `make_gateway_guard` is the
+same rule as a FastAPI dependency of one route.
 
 ## Design
 

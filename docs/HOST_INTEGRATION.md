@@ -355,16 +355,51 @@ configured to. So the guard takes nobody's address for a key. What such a deploy
   everybody;
 - in the proxy, no route to these paths at all, when nobody outside should call them.
 
-## 7. Logging
+## 7. Routes only your gateway should call
+
+A route that reads the caller's tenant or role from request headers is safe only while nobody but
+the gateway that authenticated the caller can reach it. `GatewayOnlyMiddleware` is that boundary: a
+secret the two of them share.
+
+```python
+from cogno_aegis.asgi import GatewayOnlyMiddleware
+
+app.add_middleware(
+    GatewayOnlyMiddleware,
+    paths=["/turn"],                                  # as in section 6
+    secret=os.environ.get("EDGE_SECRET"),
+    header="X-Edge-Key",                              # yours to name
+    open_without_secret=os.environ.get("DEV_OPEN") == "1",   # a real bool; anything else is closed
+)
+```
+
+| secret | `open_without_secret` | answer |
+|---|---|---|
+| set | (ignored) | 401 unless the header carries it |
+| missing | anything but `True` | 404, and the route runs nothing |
+| missing | `True` | open: whoever reaches it is believed |
+
+The table is the state at the time the guard is built, and one log line says when it is closed or
+open. The answer comes before the router: the same for every method and whatever was sent, so a closed
+route is a path that is not there. An OpenAPI schema would still name it: declare the route with
+`include_in_schema=False`.
+
+`make_gateway_guard(secret, header=…)` (extra: `fastapi`) is the same table as a dependency of one
+route, `dependencies=[Depends(guard)]`. A dependency runs after the router and after the body is
+parsed: the route does not run, but another method still reads 405 and a broken body 422. Use the
+middleware for a route that may be closed.
+
+## 8. Logging
 
 The library emits `key=value` lines: an input rejected, a crisis pattern matched (locale
 only, never the text), a limit of `recovery` reached or a record of it that cannot be read, what was
 done with an invite, a store of used OAuth states or a function that returns a key
-that failed. It logs no keys, codes, secrets, tokens, signatures or plaintext.
+that failed, a gateway refused, a gateway guard built closed or open. It logs no keys, codes,
+secrets, tokens, signatures or plaintext, and nothing a request carried.
 Configure level per package: `logging.getLogger("cogno_aegis").setLevel("INFO")`.
 See [../LOGGING.md](../LOGGING.md).
 
-## 8. What aegis does NOT do (host / other libs)
+## 9. What aegis does NOT do (host / other libs)
 
 - **RBAC / permissions**, **durable stores**, **budget/cost guards**, **HTTP routes** —
   the host's: aegis gives the protocols and the checks they are built from.

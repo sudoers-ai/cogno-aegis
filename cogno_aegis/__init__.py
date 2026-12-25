@@ -20,8 +20,9 @@ The groups:
   Import it from ``cogno_aegis.recovery``.
 * **oauth** — a tenant's OAuth grant, not a login (vault, signed state, code exchange, scopes).
   Import it from ``cogno_aegis.oauth``; the exchange needs the ``oauth`` extra.
-* **asgi** — a guard in front of a route, for whoever holds a key. Import it from
-  ``cogno_aegis.asgi``.
+* **asgi** — guards in front of a route: for whoever holds a key, or for the one gateway
+  that holds a shared secret. Import it from ``cogno_aegis.asgi``; the second is also a
+  FastAPI dependency, with the ``fastapi`` extra.
 
 The first three are adapted from the parent cogno's ``core/{crypto,auth,input_guard}.py``.
 Durable stores, RBAC tables and budget guards stay with the host.

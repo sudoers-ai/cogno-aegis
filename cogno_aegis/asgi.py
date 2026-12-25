@@ -3,6 +3,10 @@ cogno_aegis.asgi — guards in front of a route of an ASGI application.
 
 * :class:`InternalOnlyMiddleware` keeps a set of paths (a metrics endpoint, a debug page) for
   whoever holds a key. Everybody else reads the 404 of a path that is not there.
+* :class:`GatewayOnlyMiddleware` is for a route that believes what the request says about its
+  caller (which tenant, which role), and so may only be called by the trusted gateway that wrote
+  it. The gateway holds a shared secret; without one the route is closed.
+  :func:`make_gateway_guard` is the same rule as a FastAPI dependency.
 
 **Nothing in a request proves that it started on this machine.** A reverse proxy or a tunnel on
 the same machine opens a local connection for every visitor. It adds a header that says so only if
@@ -13,10 +17,10 @@ that knows nothing on its machine relays requests; :func:`is_internal_request` i
 
 **A path is compared as the application behind reads it:** with its ``root_path`` and without it,
 and in every spelling that its router, or a file server mounted on it, takes for the same path. The
-middleware answers before the router is asked, so a refusal is the same for every method and body.
+middlewares answer before the router is asked, so a refusal is the same for every method and body.
 
-The key is the host's: this module reads no environment, and it never logs a header, a path or an
-address.
+Keys and secrets are the host's: this module reads no environment, and it never logs what a request
+carried, a path or an address.
 """
 
 from __future__ import annotations
@@ -26,8 +30,9 @@ import json
 import logging
 import posixpath
 import re
-from typing import Any, Callable, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Awaitable, Callable, Iterable, List, Optional, Sequence, Tuple, Union
 
+from cogno_aegis.errors import MissingExtraError
 from cogno_aegis.hmac_auth import compare_secret
 
 logger = logging.getLogger(__name__)
@@ -49,6 +54,9 @@ _HOST = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[^\[\]:/@?#\\\s]+)(?::[0-9]*)?")
 _SPANNING = re.compile(r"\{[^}]*:(?!(?:str|int|float|uuid)\})")
 #: How many wrappers around an application are looked through for its own ``root_path``.
 _MAX_WRAPPERS = 32
+
+#: The characters of a header's name (RFC 9110 §5.6.2).
+_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
 
 def _is_loopback(host: Any) -> bool:
@@ -307,3 +315,110 @@ def added_paths(app: Any, before: Iterable[Any]) -> List[str]:
     if not out:
         raise ValueError("no route was added: there is no path to guard")
     return out
+
+
+# ── the gateway's secret ─────────────────────────────────────────────────────────────
+class _Gateway:
+    """What both forms of the gateway guard decide, and log."""
+
+    def __init__(self, secret: Secret, header: str, open_without_secret: bool) -> None:
+        if secret is not None and not isinstance(secret, (str, bytes)):
+            raise TypeError("secret must be a string or None")
+        if not isinstance(header, str) or not _HEADER_NAME.fullmatch(header):
+            raise ValueError("header must be the name of an HTTP header")
+        self.header = header
+        self.secret = secret or None
+        self._open = self.secret is None and open_without_secret is True
+        if self._open:
+            logger.warning("event=gateway_open header=%s — built with no secret and opened on "
+                           "purpose: whoever reaches the route is believed about who they are", header)
+        elif self.secret is None:
+            logger.info("event=gateway_closed header=%s — no secret was given: the route answers 404",
+                        header)
+
+    def refusal(self, presented: Optional[str]) -> Optional[int]:
+        """``None`` for a request to let in, else the status that refuses it."""
+        if self._open:
+            return None
+        if self.secret is None:
+            logger.warning("event=gateway_denied header=%s reason=closed", self.header)
+            return 404
+        if presented and self.secret.strip() and _same(presented, self.secret):
+            return None
+        logger.warning("event=gateway_denied header=%s reason=%s", self.header,
+                       "mismatch" if presented else "missing")
+        return 401
+
+
+class GatewayOnlyMiddleware(_PathGuard):
+    """Lets only the caller that sends ``secret`` in ``header`` reach ``paths``, each one and
+    everything under it. Every other path passes untouched.
+
+    * ``secret`` set: the header must equal it (constant time), else 401 with ``detail`` and the
+      header's name in ``WWW-Authenticate``. ``open_without_secret`` is ignored: a secret that is
+      configured is never disarmed by a switch.
+    * ``secret`` missing (``None`` or empty): the 404 of a path that is not there.
+    * ``secret`` missing and ``open_without_secret`` the literal ``True``: everybody gets in, and
+      so does whatever identity they claim. It is for a development machine, and it warns when it
+      is built. No other value opens it, however true it looks.
+
+    The answer comes before the router and before the body is read: one refusal, the same for every
+    method and whatever was sent, so a closed route does not show that it exists.
+
+    ``header`` is required, so that two deployments do not share a name nobody chose; ``paths`` are
+    those of :class:`InternalOnlyMiddleware`. A closed or an open guard is logged once, when it is
+    built; each refusal is logged with a closed reason (``missing``, ``mismatch``, ``closed``) and
+    the header's name, never what it held."""
+
+    def __init__(self, app: Any, *, paths: Iterable[str], secret: Secret, header: str,
+                 open_without_secret: bool = False, detail: str = "Unauthorized") -> None:
+        super().__init__(app, paths)
+        self._gateway = _Gateway(secret, header, open_without_secret)
+        self._name = header.lower().encode()
+        self._unauthorized = _answer(401, detail, (b"www-authenticate", header.encode()))
+
+    def _refusal(self, scope: Any) -> Optional[_Answer]:
+        status = self._gateway.refusal(self._presented(scope))
+        return None if status is None else self._unauthorized if status == 401 else _NOT_FOUND
+
+    def _presented(self, scope: Any) -> Optional[str]:
+        """What the header holds. Two of them are one value, as HTTP reads them, and not the secret."""
+        try:
+            held = [bytes(value).decode("latin-1") for name, value in scope.get("headers") or ()
+                    if bytes(name).lower() == self._name]
+        except Exception:  # noqa: BLE001 — a header nobody can read carries no secret
+            return None
+        return ", ".join(held)
+
+
+#: What :func:`make_gateway_guard` returns: a dependency for ``Depends``.
+GatewayGuard = Callable[..., Awaitable[None]]
+
+
+def make_gateway_guard(secret: Secret, *, header: str, open_without_secret: bool = False,
+                       detail: str = "Unauthorized") -> GatewayGuard:
+    """The rule of :class:`GatewayOnlyMiddleware`, with the same arguments, as a FastAPI dependency
+    of one route.
+
+    A dependency runs after the router chose the route and after the body was parsed. So it keeps
+    the route from running, and does not hide it: another method still reads 405 and a body that is
+    not JSON 422, with the secret or without it. Where that matters, and always for a route that may
+    be closed, put the middleware in front. Needs the ``fastapi`` extra."""
+    gateway = _Gateway(secret, header, open_without_secret)
+    try:
+        from fastapi import Header, HTTPException
+    except ImportError as exc:
+        raise MissingExtraError("fastapi", "fastapi") from exc
+
+    if gateway.secret is None:
+        async def _without_secret() -> None:
+            if gateway.refusal(None) is not None:
+                raise HTTPException(404, "Not Found")
+
+        return _without_secret
+
+    async def _require(presented: Optional[str] = Header(default=None, alias=header.lower())) -> None:
+        if gateway.refusal(presented) is not None:
+            raise HTTPException(401, detail, headers={"WWW-Authenticate": header})
+
+    return _require

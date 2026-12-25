@@ -43,6 +43,10 @@
   `added_paths` are the paths a plugin mounted. A request that only looks local
   (`is_internal_request`) needs the key too, unless `local_without_key` is the literal `True`. No
   dependency.
+- `cogno_aegis.asgi.GatewayOnlyMiddleware` lets in only the gateway holding a shared secret. With no
+  secret the paths are not there (one 404 for every method and body), unless `open_without_secret`
+  is the literal `True`. `make_gateway_guard` is the same rule as a FastAPI dependency (new
+  `fastapi` extra).
 - `OAuthExchangeError` (a closed reason and the HTTP status, nothing of the request or the
   answer) and `MissingExtraError` (which extra to install; also an `ImportError`).
 

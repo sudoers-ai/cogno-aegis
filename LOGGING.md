@@ -14,10 +14,11 @@ This library follows the Cogno house rule: **libraries emit, the host configures
   raising** (`CryptoUnavailableError`, `DecryptionError`), not by logging an error
   and continuing.
 - **WARNING** — a guard tripped (input rejected for length/audio duration, a crisis
-  pattern matched, a one-time code asked for after the last try); or a recovery flow
-  met a record or a callback that failed; or the store of used OAuth
-  states failed, or a guard could not read its own key.
-- **INFO** — `recovery.invites` only: an invite was issued, sent again or cancelled.
+  pattern matched, a one-time code asked for after the last try, a gateway refused); or
+  a recovery flow met a record or a callback that failed; or the store of used OAuth
+  states failed, or a guard could not read its own key, or was built open on purpose.
+- **INFO** — `recovery.invites`: an invite was issued, sent again or cancelled; `asgi`: one
+  line when a gateway guard is built closed.
 - **DEBUG** — none.
 
 The crypto and hmac primitives are deliberately silent: they never log keys, secrets,
@@ -31,8 +32,11 @@ signatures, plaintext, or the user input they screen.
   failure: the store of used states raised, and the callback was refused). Never a state, a token
   or what a browser holds.
 - `cogno_aegis.asgi` — WARNING `event=internal_key_unreadable` (with `error`, the class of the
-  failure: the function that returns the key raised, and the request was refused). Never a header,
-  a path or an address.
+  failure: the function that returns the key raised, and the request was refused);
+  `event=gateway_denied` (with `header`, the name the host gave it, and `reason`: `missing`,
+  `mismatch` or `closed`); `event=gateway_open` (with `header`; once, when the guard is built).
+  INFO `event=gateway_closed` (with `header`; once, when the guard is built). Never what a header
+  held, a path or an address.
 - `cogno_aegis.crypto` / `cogno_aegis.hmac_auth` — nothing.
 - `cogno_aegis.recovery.code_hold` — WARNING `event=code_hold_locked` (with `tenant`),
   `event=code_hold_no_more_codes` (with `tenant` and, in `limit`, whose count refused the code:

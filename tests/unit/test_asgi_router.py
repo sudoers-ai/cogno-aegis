@@ -1,0 +1,238 @@
+"""The path guard against the real router, in process: no server, no network.
+
+The oracle is the application with no guard. Whatever it serves on a guarded route, however the path
+was written, a stranger in front of the guard is refused; and what it serves on an open route comes
+through as it was."""
+
+from urllib.parse import unquote, urlsplit
+
+import pytest
+from fastapi import APIRouter, FastAPI
+from starlette.applications import Starlette
+from starlette.routing import Mount, Route, Router
+from starlette.staticfiles import StaticFiles
+
+from cogno_aegis.asgi import GatewayOnlyMiddleware, InternalOnlyMiddleware
+
+HIDDEN, OPEN = b"hidden", b"open"
+
+
+def _says(what):
+    class Endpoint:                                          # a class is an ASGI endpoint: no thread
+        def __init__(self, scope, receive, send):
+            self.send = send
+
+        def __await__(self):
+            return self._answer().__await__()
+
+        async def _answer(self):
+            await self.send({"type": "http.response.start", "status": 200, "headers": []})
+            await self.send({"type": "http.response.body", "body": what})
+    return Endpoint
+
+
+#: What is guarded, as a host lists it, and a path that reaches it.
+GUARDED = {
+    "/metrics": "/metrics", "/jobs/{job:int}/log": "/jobs/7/log", "/dump/{rest:path}": "/dump/a/b",
+    "/stats": "/stats/numbers", "/mixed/closed": "/mixed/closed", "/mixed/{kind}/table":
+    "/mixed/x/table", "/mixed/mixed/deep": "/mixed/mixed/deep", "/debug/{name}": "/debug/heap"}
+OPENED = ("/", "/open", "/open/some", "/debug/", "/jobs/7", "/metricsx", "/mixed/open", "/statsx")
+
+
+def _routes():
+    hidden, open_ = _says(HIDDEN), _says(OPEN)
+    return [
+        Route("/", open_), Route("/open", open_), Route("/open/{name}", open_),
+        Route("/debug/", open_), Route("/jobs/{job:int}", open_), Route("/metricsx", open_),
+        Route("/statsx", open_), Route("/metrics", hidden), Route("/jobs/{job:int}/log", hidden),
+        Route("/dump/{rest:path}", hidden), Route("/debug/{name}", hidden),
+        Mount("/stats", app=Router(routes=[Route("/", hidden), Route("/numbers", hidden)])),
+        Mount("/mixed", app=Router(routes=[
+            Route("/open", open_), Route("/closed", hidden), Route("/{kind}/table", hidden),
+            Mount("/mixed", app=Router(routes=[Route("/deep", hidden)]))]))]
+
+
+async def _get(app, path, root="", method="GET"):
+    """``(status, headers, body)`` for a stranger."""
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+    await app({"type": "http", "method": method, "path": path, "root_path": root, "headers": [],
+               "query_string": b"", "client": ("203.0.113.9", 1), "server": ("a.example.com", 80),
+               "scheme": "http", "http_version": "1.1"}, receive, send)
+    return sent[0]["status"], dict(sent[0]["headers"]), b"".join(m.get("body", b"") for m in sent[1:])
+
+
+class _Rooted:
+    """An application with a ``root_path`` of its own, which it writes in the scope as it is asked."""
+
+    def __init__(self, app, root_path):
+        self._inner, self.root_path = app, root_path
+
+    async def __call__(self, scope, receive, send):
+        if self.root_path:
+            scope = {**scope, "root_path": self.root_path}
+        await self._inner(scope, receive, send)
+
+
+class _Wrapper:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        await self.app(scope, receive, send)
+
+
+MARKS = ["\n", "\n\n", "/", "//", "///", "/\n", "\n/", "/.", "/./", "/..", "/../", "/x/../", "\r", "\r\n",
+         "\t", " ", "\0", "\x0b", "\x0c", "\x1c", "\x85", "\u2028", "\u2029", "\uff0f", ";a=1", ";",
+         "?a", "#a", "\\", "%", ".", ":", "%0A", "%0a", "%2F", "%2f", "%2E%2E%2F", "%250A", "%252F",
+         "%5C", "%00", "%3B", "%C2%85", "x"]
+
+
+def _written(path, *, every_character=True):
+    """Other ways to write ``path``, decoded as a server decodes them: once."""
+    yield path
+    yield path.upper()
+    yield path.swapcase()
+    for mark in map(unquote, MARKS):
+        for at in range(len(path) + 1):
+            yield path[:at] + mark + path[at:]
+    for one in ("//", "/./", "/x/../"):
+        for end in ("", "\n", "/", "/\n", "\n/"):
+            yield path.replace("/", one) + end               # every slash at once
+            head, _, tail = path[1:].partition("/")
+            yield f"/{head}{one}{tail}{end}"
+    parts = path.split("/")
+    for gone in range(1, len(parts)):                        # a segment short, or one said twice
+        for end in ("", "\n", "\n/"):
+            yield "/".join(parts[:gone] + parts[gone + 1:]) + end
+            yield "/".join(parts[:gone] + parts[gone:gone + 1] + parts[gone:]) + end
+    for number in range(256 if every_character else 0):
+        yield path + chr(number)
+        yield path + "/" + chr(number)
+        yield "/" + chr(number) + path
+
+
+async def _compare(bare, guarded, paths, root=""):
+    """Asks both applications for each path. How many a guarded route answered, how many redirects
+    led to one, how many an open route answered, and which of these the guard refused."""
+    reached = turned = opened = 0
+    strict = set()
+    for asked in paths:
+        status, headers, body = await _get(bare, asked, root)
+        if body == HIDDEN:
+            reached += 1
+            assert (await _get(guarded, asked, root))[::2] == (
+                404, b'{"detail":"Not Found"}'), repr(asked)
+        elif status == 307 and not {"?", "#"} & set(asked):  # these two start a query, or are cut
+            there = unquote(urlsplit(headers[b"location"].decode()).path)
+            if (await _get(bare, there, root))[2] == HIDDEN:
+                turned += 1
+                assert (await _get(guarded, asked, root))[0] == 404, repr(asked)
+        elif body == OPEN:
+            opened += 1
+            if (await _get(guarded, asked, root))[2] != OPEN:
+                strict.add(asked)
+    return reached, turned, opened, strict
+
+
+async def test_whatever_reaches_a_guarded_route_was_refused():
+    bare = Starlette(routes=_routes())
+    guarded = InternalOnlyMiddleware(bare, paths=GUARDED)
+    asked = {one for path in (*GUARDED.values(), *OPENED) for one in _written(path)}
+    reached, turned, opened, strict = await _compare(bare, guarded, asked)
+    assert reached > 1_000 and turned > 30 and opened > 500          # it did reach them
+    assert strict <= {"/debug/\n"}                           # which is a name in /debug/{name} too
+
+
+@pytest.mark.parametrize("root, prefixed, outside", [
+    ("/served", False, False), ("/served", True, True), ("/served/", True, False),
+    ("/served/", False, True), ("/", False, True), ("/mixed", False, False), ("/mixed", True, True)])
+async def test_the_same_with_a_root_path(root, prefixed, outside):
+    """The server's or the application's own; a listed path with the prefix or without it; and a
+    request that has the prefix, or lacks it."""
+    bare = _Rooted(Starlette(routes=_routes()), root if outside else "")
+    listed = [(root.rstrip("/") if prefixed else "") + path for path in GUARDED]
+    guarded = InternalOnlyMiddleware(_Wrapper(bare) if prefixed else bare, paths=listed)
+    asked = {before + one for path in GUARDED.values() for before in ("", root, root.rstrip("/"))
+             for one in _written(path, every_character=False)}
+    asked |= {root + path for path in OPENED}
+    reached, turned, opened, strict = await _compare(bare, guarded, asked, "" if outside else root)
+    assert reached > 500 and turned > 30 and opened >= 8
+    assert strict <= {"//debug/"}
+
+
+@pytest.mark.parametrize("path", ["/files/./private.txt", "/files//private.txt", "/files/private.txt/",
+                                  "/files/x/../private.txt", "/files/x/..//./private.txt"])
+async def test_a_file_under_a_mount_is_guarded_however_its_folder_resolves_it(tmp_path, path):
+    for name, text in (("private.txt", HIDDEN), ("public.txt", OPEN)):
+        (tmp_path / name).write_bytes(text)
+    bare = Starlette(routes=[Mount("/files", app=StaticFiles(directory=tmp_path))])
+    guarded = InternalOnlyMiddleware(bare, paths=["/files/private.txt"])
+    assert (await _get(bare, path))[2] == HIDDEN
+    assert (await _get(guarded, path))[0] == 404
+    assert (await _get(guarded, path.replace("private", "public")))[2] == OPEN
+
+
+@pytest.mark.parametrize("path, root", [
+    ("/tools/numbers\n", ""), ("/tools//numbers\n", ""), ("/tools/table\n", ""), ("/tools/table", "/s"),
+    ("/tools/numbers", "/s"), ("/s/tools/numbers\n", "/s")])
+async def test_an_application_that_is_mounted_may_read_the_whole_path(path, root):
+    """What the mounted application answers is compared with what its own listing guards."""
+    inside = Router(routes=[Route(there, _says(HIDDEN)) for there in (
+        "/numbers", "/{kind}/table", "/tools/numbers", "/s/tools/numbers")])
+    bare = Starlette(routes=[Mount("/tools", app=inside), Route("/tool", _says(OPEN))])
+    listed = ["/tools/numbers", "/tools/{kind}/table", "/tools/tools/numbers", "/tools/s/tools/numbers"]
+    guarded = InternalOnlyMiddleware(bare, paths=listed)
+    assert (await _get(bare, path, root))[2] == HIDDEN
+    assert (await _get(guarded, path, root))[0] == 404
+    assert (await _get(guarded, "/tool", root))[2] == OPEN
+
+
+async def test_the_whole_path_a_mounted_application_reads_has_the_root_path_too():
+    inside = Router(routes=[Route("/s/tools/numbers", _says(HIDDEN))])
+    bare = Starlette(routes=[Mount("/tools", app=inside)])
+    guarded = InternalOnlyMiddleware(bare, paths=["/tools/s/tools/numbers"])
+    assert (await _get(bare, "/s/tools/numbers\n", "/s"))[2] == HIDDEN
+    assert (await _get(guarded, "/s/tools/numbers\n", "/s"))[0] == 404
+
+
+@pytest.mark.parametrize("depth", [0, 1, 31])
+async def test_the_root_path_is_found_behind_what_wraps_the_application(depth):
+    bare = app = _Rooted(Starlette(routes=[Route("/metrics", _says(HIDDEN))]), "/served")
+    for _ in range(depth):
+        app = _Wrapper(app)
+    guarded = InternalOnlyMiddleware(app, paths=["/metrics"])
+    assert (await _get(bare, "/served/metrics"))[2] == HIDDEN
+    assert (await _get(guarded, "/served/metrics"))[0] == 404
+
+
+async def test_a_chain_of_wrappers_with_no_end_is_not_followed_for_ever():
+    app = _Wrapper(None)
+    app.app = app
+    assert (await _get(InternalOnlyMiddleware(app, paths=["/metrics"]), "/metrics"))[0] == 404
+
+
+async def test_a_router_included_whole_is_guarded_by_the_paths_it_answers():
+    app, plugin = FastAPI(root_path="/served"), APIRouter(prefix="/tools")
+
+    @plugin.get("/{name}")
+    async def tool(name: str):
+        return name
+    app.include_router(plugin, prefix="/inside")
+    guarded = InternalOnlyMiddleware(app, paths=["/inside/tools/{name}"])
+    for path in ("/inside/tools/a", "/served/inside/tools/a", "/inside/tools/a\n"):
+        assert (await _get(app, path))[0] == 200 and (await _get(guarded, path))[0] == 404
+
+
+async def test_the_gateway_guard_reads_a_path_the_same_way():
+    app = Starlette(routes=[Route("/turn", _says(HIDDEN)), Route("/open", _says(OPEN))])
+    guarded = GatewayOnlyMiddleware(app, paths=["/turn"], secret=None, header="X-Edge-Key")
+    for asked in _written("/turn"):
+        if (await _get(app, asked))[2] == HIDDEN:
+            assert (await _get(guarded, asked))[0] == 404, repr(asked)
+    assert (await _get(guarded, "/open"))[2] == OPEN
