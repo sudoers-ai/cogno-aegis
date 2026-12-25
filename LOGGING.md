@@ -28,6 +28,8 @@ signatures, plaintext, or the user input they screen.
   `locale` only — **never the matched text**).
 - `cogno_aegis.crypto` / `cogno_aegis.hmac_auth` — nothing.
 - `cogno_aegis.recovery.code_hold` — WARNING `event=code_hold_locked` (with `tenant`),
+  `event=code_hold_no_more_codes` (with `tenant` and, in `limit`, whose count refused the code:
+  `person`, `mailbox` or `company`),
   `event=code_hold_unreadable` (with the exception class in `error`),
   `event=code_hold_count_unreadable` (with the class of what the store answered in `error`:
   the limit was taken for reached).

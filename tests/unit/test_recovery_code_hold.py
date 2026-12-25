@@ -25,6 +25,7 @@ from cogno_aegis.recovery import (
 
 ANA = "ana@a.example"
 TTL = 600
+HOUR = 3600
 
 
 class World:
@@ -88,6 +89,7 @@ async def test_a_code_works_once(world):
 
 async def test_the_proof_may_be_worth_nothing(world):
     """Only ``True`` from the host is a yes. The code is spent all the same."""
+    world.rules = replace(world.rules, max_tries=4, max_codes=4)
     for answer in (False, None, 1, "yes"):
         world.gives = answer
         world.clock.now += 1
@@ -176,21 +178,123 @@ async def test_another_code_gives_no_try_back(world):
     await world.start()
     for _ in range(3):
         await world.say("000000")
-    assert await world.say("Resend") is CodeOutcome.SENT
+    assert await world.say("Resend") is CodeOutcome.LOCKED and len(world.codes.mails) == 1
     assert await world.say(world.code) is CodeOutcome.LOCKED and world.given == []
 
 
-async def test_a_locked_hold_stays_until_its_time_ends(world):
+async def test_a_new_hold_gives_no_try_back(world):
+    """Not after the first ended, nor written over it, nor with another address."""
     await world.start()
-    for _ in range(4):
-        await world.say("000000")
-    assert await world.start() is CodeOutcome.NOT_STARTED and len(world.codes.mails) == 1
+    await world.say("000000")
+    assert await world.start() is CodeOutcome.NOT_STARTED
     world.clock.now += TTL
+    assert await world.start(email="bia@a.example") is CodeOutcome.SENT
+    assert [await world.say("000000") for _ in range(3)] == [CodeOutcome.WRONG] * 2 + [
+        CodeOutcome.LOCKED]
+    world.clock.now += TTL
+    mails = len(world.codes.mails)
+    for replace_live in (False, True):
+        assert await world.start(replace_live=replace_live) is CodeOutcome.LOCKED
+        assert await world.holds.get("acme", "v1") is None and len(world.codes.mails) == mails
+    world.clock.now += HOUR - 2 * TTL - 0.5
+    assert await world.start() is CodeOutcome.LOCKED
+    world.clock.now += 0.5                                          # an hour from the first try
     assert await world.start() is CodeOutcome.SENT
     assert await world.say(world.code) is CodeOutcome.GRANTED
 
 
-async def test_a_hold_has_a_number_of_codes_and_the_first_is_one(world):
+async def test_a_new_hold_gives_no_code_back(world, caplog):
+    await world.start()
+    await world.say("resend")
+    assert await world.say("resend") is CodeOutcome.NO_MORE_CODES
+    assert "event=code_hold_no_more_codes tenant=acme limit=person" in caplog.text
+    await world.holds.clear("acme", "v1")
+    assert await world.start() is CodeOutcome.NO_MORE_CODES and len(world.codes.mails) == 2
+    assert await world.holds.get("acme", "v1") is None              # nobody waits for no code
+    world.clock.now += HOUR
+    assert await world.start() is CodeOutcome.SENT
+
+
+async def test_a_count_never_ends_before_the_hold_does():
+    world = World(count_seconds=1)
+    await world.start()
+    got = []
+    for _ in range(5):
+        got.append(await world.say("000000"))
+        world.clock.now += 100
+    assert got == [CodeOutcome.WRONG] * 3 + [CodeOutcome.LOCKED] * 2
+
+
+async def test_many_people_together_send_one_mailbox_a_few_codes(world, caplog):
+    """However each of them writes the address, and whichever company they write to."""
+    world.rules = CodeHoldRules(scope=scoped, max_tries=5, max_codes=3, max_codes_per_company=999)
+    spelled = ["ana@a.example", "ANA@A.example ", "ana+1@a.example", "Ana+new+2@a.example"]
+
+    async def crowd(first):
+        before = len(world.codes.mails)
+        for n in range(first, first + 200):
+            await world.start(("acme", "bravo")[n % 2], f"v{n}", spelled[n % 4])
+            if await world.holds.get(("acme", "bravo")[n % 2], f"v{n}"):
+                await world.say("resend", ("acme", "bravo")[n % 2], f"v{n}")
+        return len(world.codes.mails) - before
+
+    assert await crowd(0) == 5 and "event=code_hold_no_more_codes tenant=bravo limit=mailbox" in (
+        caplog.text)
+    assert "ana" not in caplog.text.lower()
+    assert await world.start("acme", "other", "bia@a.example") is CodeOutcome.SENT
+    world.clock.now += HOUR
+    assert await crowd(200) == 5
+
+
+async def test_an_address_that_is_not_plain_text_is_counted_like_any_other(world):
+    assert await world.start(email="a\ud800@a.example") is CodeOutcome.SENT
+
+
+async def test_a_company_sends_so_many_codes_and_another_company_its_own(world, caplog):
+    world.rules = CodeHoldRules(scope=scoped, max_tries=5, max_codes=3)
+    got = [await world.start("acme", f"v{n}", f"ana{n}@a.example") for n in range(200)]
+    assert got == [CodeOutcome.SENT] * 20 + [CodeOutcome.NO_MORE_CODES] * 180
+    assert "event=code_hold_no_more_codes tenant=acme limit=company" in caplog.text
+    assert await world.start("bravo", "v1", "ana1@a.example") is CodeOutcome.SENT
+
+
+async def test_who_may_have_no_code_takes_none_from_the_others(world):
+    world.rules = CodeHoldRules(scope=scoped, max_tries=5, max_codes=1, max_codes_per_mailbox=2,
+                                max_codes_per_company=3)
+    await world.start()
+    for _ in range(9):
+        assert await world.say("resend") is CodeOutcome.NO_MORE_CODES
+    assert await world.start(who="v2") is CodeOutcome.SENT          # the mailbox still had one
+    for n in range(9):
+        assert await world.start(who=f"w{n}") is CodeOutcome.NO_MORE_CODES
+    assert await world.start(who="v3", email="bia@a.example") is CodeOutcome.SENT
+
+
+@pytest.mark.parametrize("seconds,a_day", [(3600, 5 * 24), (900, 5 * 4 * 24)])
+async def test_how_many_guesses_a_person_has_in_a_day(seconds, a_day):
+    """Whoever writes a code every ten seconds, and begins again as soon as they may."""
+    world = World(max_tries=5, max_codes=3, count_seconds=seconds, max_codes_per_mailbox=999,
+                  max_codes_per_company=999)
+    world.holds = CodeHoldStore(world.kv, ttl_seconds=900, clock=world.clock)
+    for _ in range(24 * 360):
+        if await world.holds.get("acme", "v1") is None:
+            await world.start()
+        else:
+            await world.say("000000")
+        world.clock.now += 10
+    assert 0.9 * a_day <= len(world.codes.asked) <= a_day
+
+
+@pytest.mark.parametrize("kept", ["many", "", [5]], ids=repr)
+async def test_a_count_of_tries_that_cannot_be_read_is_a_limit_reached(world, kept):
+    async def get(key):
+        return kept
+
+    world.kv.get = get
+    assert await world.start() is CodeOutcome.LOCKED and world.codes.mails == []
+
+
+async def test_a_person_has_a_number_of_codes_and_the_first_is_one(world):
     await world.start()
     assert await world.say("resend code") is CodeOutcome.SENT
     assert await world.say("resend") is CodeOutcome.NO_MORE_CODES and len(world.codes.mails) == 2
@@ -214,7 +318,7 @@ async def test_two_messages_together_open_one_hold_and_send_one_code():
 
 
 async def test_a_live_hold_is_replaced_only_by_name():
-    world = World(max_codes=1)
+    world = World()
     await world.start()
     for truthy in (False, None, 1, "yes"):
         assert await world.start(replace_live=truthy) is CodeOutcome.NOT_STARTED
@@ -223,13 +327,15 @@ async def test_a_live_hold_is_replaced_only_by_name():
     world.clock.now += 1
     assert await world.start(replace_live=True) is CodeOutcome.SENT
     assert (await world.holds.get("acme", "v1")).created_at == world.clock.now
-    assert await world.start(replace_live=True) is CodeOutcome.NO_MORE_CODES     # the same instant
+    assert await world.start(replace_live=True) is CodeOutcome.NO_MORE_CODES
 
 
 async def test_no_limit_only_by_name():
     for truthy in (1, "yes", None):
         world = World(unlimited_tries=truthy)
         await world.start()
+        await world.say("resend")
+        assert await world.say("resend") is CodeOutcome.NO_MORE_CODES
         assert [await world.say("000000") for _ in range(4)][-1] is CodeOutcome.LOCKED
     world = World(unlimited_tries=True)
     await world.start()
@@ -253,7 +359,8 @@ async def test_a_store_that_does_not_count_lets_nothing_through(world, made, cap
     assert f"event=code_hold_count_unreadable error={type(made).__name__}" in caplog.text
 
 
-@pytest.mark.parametrize("name", ["max_tries", "max_codes", "code_digits"])
+@pytest.mark.parametrize("name", ["max_tries", "max_codes", "max_codes_per_mailbox",
+                                  "max_codes_per_company", "count_seconds", "code_digits"])
 @pytest.mark.parametrize("value", [0, -1, None, True, 2.0, float("inf"), "3"], ids=repr)
 def test_the_numbers_of_the_rules_are_whole_and_above_zero(name, value):
     with pytest.raises(ValueError, match=f"^{name} "):
