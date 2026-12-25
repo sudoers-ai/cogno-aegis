@@ -13,17 +13,33 @@ This library follows the Cogno house rule: **libraries emit, the host configures
 - **ERROR** — never emitted by this lib. A security primitive **fails loud by
   raising** (`CryptoUnavailableError`, `DecryptionError`), not by logging an error
   and continuing.
-- **WARNING** — a guard tripped: input rejected for length/audio duration, or a
-  crisis pattern matched.
-- **INFO / DEBUG** — none. The crypto and hmac primitives are deliberately silent:
-  they never log keys, secrets, signatures, plaintext, or the user input they
-  screen.
+- **WARNING** — a guard tripped (input rejected for length/audio duration, a crisis
+  pattern matched, a one-time code asked for after the last try), or a recovery flow
+  met a record or a callback that failed.
+- **INFO** — `recovery.invites` only: an invite was issued, sent again or cancelled.
+- **DEBUG** — none.
+
+The crypto and hmac primitives are deliberately silent: they never log keys, secrets,
+signatures, plaintext, or the user input they screen.
 
 ## What gets logged
 - `cogno_aegis.input_guard` — WARNING `event=text_rejected` (with `length`/`limit`),
   `event=audio_rejected` (with `duration`/`limit`), `event=crisis_detected` (with
   `locale` only — **never the matched text**).
 - `cogno_aegis.crypto` / `cogno_aegis.hmac_auth` — nothing.
+- `cogno_aegis.recovery.code_hold` — WARNING `event=code_hold_locked` (with `tenant`),
+  `event=code_hold_no_more_codes` (with `tenant` and, in `limit`, whose count refused the code:
+  `person`, `mailbox` or `company`),
+  `event=code_hold_unreadable` (with the exception class in `error`),
+  `event=code_hold_count_unreadable` (with the class of what the store answered in `error`:
+  the limit was taken for reached).
+- `cogno_aegis.recovery.reset` — WARNING `event=password_link_unreadable`,
+  `event=password_link_kept` (both with the exception class in `error`).
+- `cogno_aegis.recovery.invites` — INFO `event=invite_changed` (with `action` and the
+  number in `invite`); WARNING `event=invite_audit_failed` (with `invite` and the
+  exception class in `error`).
+- `cogno_aegis.recovery.login_guard` — nothing: its refusal is the caller's to log.
 
 Keys, passphrases, salts, plaintext, ciphertext, signatures and screened user
-text are **never** logged at any level.
+text are **never** logged at any level. Neither are one-time codes, reset tokens,
+invite addresses, passwords, their hashes and marks, e-mail addresses, or who a person is.

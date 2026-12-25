@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `cogno_aegis.recovery`, imported by its path: getting in without the usual key.
+  - `code_hold` — a conversation that waits for a one-time code (`start_code_hold`,
+    `answer_code_hold`, `CodeHoldRules`, `CodeHoldStore`). The code service is narrowed to one
+    company and one person, or refused. Tries and codes are counted before they are used, per person,
+    and codes per mailbox and per company too (`max_tries`, `max_codes`, `max_codes_per_mailbox`,
+    `max_codes_per_company`, every `count_seconds`); a new hold gives none back, and a count that
+    cannot be read is a limit reached. A person refused by the count of the mailbox or of the company,
+    or whose code could not be sent, loses none of their own; a send that raises or does not answer
+    `True` leaves nobody waiting for a code. A hold is opened in one step and taken in one step before
+    anything is granted. `make_role_elevation` gives a guest a staff role and never lowers one.
+  - `reset` — `PasswordResets`, the one-use link that gives a login a new password while the login has
+    the password and the address the link was asked under. `confirm(token, current=, change=)` is the
+    one way to use a link, and `read` answers only the id of its login. A host MUST call
+    `address_changed` on every change of a login's address. The store keeps a digest of the token, a
+    mark of the password, a mark of the address that only the token can test, and the time the link
+    ends.
+  - `invites` — the invite a new company starts from: `InvitePolicy`, `InviteTerms`, `take_invite`,
+    `InviteStore` / `InMemoryInviteStore`, `InviteDesk`, `InviteGrammar`.
+  - `login_guard` — `LoginFailureGuard`, which spaces out the password checks of one account.
+  - `stores` — `KeyValueStore`, `RedisKeyValueStore` (the host's client, Redis 6.2 or later) and
+    `ProcessMemoryStore`, which nothing falls back to. `take` gives a value to one caller only, and
+    `decr` takes one back from a live count.
+  - `addresses` — `company_domain_matches` against the domains a company declared,
+    `company_domain_problem` (`not_a_domain`, `public_provider`), `email_domain`, `mask_email`,
+    `name_for_mail`.
+- `LOGGING.md` lists the events of `recovery`, and a test keeps the list equal to the code.
+
 ## 0.1.1 — 2026-11-11
 
 ### Fixed
