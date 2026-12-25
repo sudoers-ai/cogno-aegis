@@ -18,6 +18,7 @@ from cogno_aegis.principals import (
     TokenRefused,
 )
 
+KEY = "invented-service-key-0123456789abcdef"
 LOGINS = LoginRoles(admin="OWNER", platform=frozenset({"OPERATOR"}))
 PEOPLE = "/v1/company/{tenant_id}/people"
 USAGE = "/v1/company/{tenant_id}/usage"
@@ -55,7 +56,7 @@ HOMELESS = login("OWNER", None)
 
 
 def guard(**options):
-    return AccessGuard(**{**dict(roles=LOGINS, routes=ROUTES, service_key="invented-service-key"), **options})
+    return AccessGuard(**{**dict(roles=LOGINS, routes=ROUTES, service_key=KEY), **options})
 
 
 def call(method, template, path=None, *query):
@@ -81,7 +82,7 @@ def denied(token, using):
     return caught.value
 
 
-@pytest.mark.parametrize("token", [None, "", 5, b"invented-service-key"], ids=repr)
+@pytest.mark.parametrize("token", [None, "", 5, KEY.encode()], ids=repr)
 def test_no_credential(token, caplog):
     refusal = denied(token, guard())
     assert (refusal.reason, refusal.detail) == ("missing_credential", "missing bearer credential")
@@ -89,12 +90,11 @@ def test_no_credential(token, caplog):
 
 
 def test_the_service_key_is_the_platform_and_no_login():
-    who = guard(service_actor="robot").authenticate("invented-service-key")
+    who = guard(service_actor="robot").authenticate(KEY)
     assert who == Principal("robot", True, credential="master_key") and not guard().is_login(who)
 
 
-@pytest.mark.parametrize("token", ["invented-service-kex", "Invented-service-key", "invented-service-key ",
-                                   "invented-service", "\udcff", "chave-\u00e9"], ids=ascii)
+@pytest.mark.parametrize("token", [KEY[:-1] + "x", KEY.title(), KEY + " ", KEY[:-1], "\udcff", "chave-\u00e9"], ids=ascii)
 def test_a_wrong_key_does_not_say_what_was_wrong(token, caplog):
     refusal = denied(token, guard())
     assert (refusal.reason, refusal.detail) == ("invalid_credential", "invalid credential")
@@ -107,7 +107,7 @@ def test_a_token_is_verified_and_its_reason_only_logged(caplog):
     refusal = denied("bad", using)
     assert (refusal.reason, refusal.detail) == ("expired", "invalid credential")
     assert caplog.records[-1].getMessage() == "event=access_denied reason=expired error=none"
-    assert using.authenticate("invented-service-key").credential == "master_key"
+    assert using.authenticate(KEY).credential == "master_key"
 
 
 def test_a_guard_with_nothing_to_check_is_not_built():
@@ -115,7 +115,7 @@ def test_a_guard_with_nothing_to_check_is_not_built():
         with pytest.raises(NoCredentialError):
             guard(service_key=None, closed=almost)
     shut = guard(service_key=None, closed=True)
-    for token in ("anything", "invented-service-key"):
+    for token in ("anything", KEY):
         assert denied(token, shut).reason == "invalid_credential"
     with pytest.raises(NoCredentialError):
         guard(closed=True)
@@ -126,6 +126,33 @@ def test_a_service_key_that_is_not_one(key):
     with pytest.raises(ValueError) as caught:
         guard(service_key=key)
     assert str(caught.value) == "the service key must be a text that is not blank"
+    with pytest.raises(ValueError):
+        guard(service_key=key, unsafe_allow_short_service_key=True)
+
+
+@pytest.mark.parametrize("key", ["k", "k" * 31, "\u00e9" * 15 + "k"], ids=["one letter", "31 bytes", "31 bytes in 16"])
+def test_a_short_service_key_builds_no_guard(key, caplog):
+    for almost in ({}, *({"unsafe_allow_short_service_key": value} for value in (False, None, 1, "true"))):
+        with pytest.raises(ValueError) as caught:
+            guard(service_key=key, tokens=Tokens(good=OWNER), **almost)
+        assert str(caught.value) == "the service key is shorter than 32 bytes"
+    assert caplog.records == []
+
+
+def test_a_key_as_long_as_it_has_to_be():
+    for key in ("k" * 32, "\u00e9" * 16):
+        assert guard(service_key=key).authenticate(key).credential == "master_key"
+
+
+def test_a_short_service_key_is_only_by_the_named_option_and_is_logged_every_time(caplog):
+    for _ in range(2):
+        short = guard(service_key="hidden-word", unsafe_allow_short_service_key=True)
+    assert short.authenticate("hidden-word").is_global_admin is True
+    guard(unsafe_allow_short_service_key=True)
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+        ("WARNING", f"event=short_secret_allowed class=AccessGuard bytes={size}") for size in (11, 11, len(KEY))]
+    guard(service_key=None, tokens=Tokens(), unsafe_allow_short_service_key=True)
+    assert len(caplog.records) == 3 and "hidden" not in caplog.text
 
 
 # ── which company, and what it may do there ──────────────────────────────────────────
@@ -373,13 +400,13 @@ def test_two_doors_that_could_be_taken_for_each_other():
 def test_a_door_alone_is_enough_to_build_a_guard():
     only = guard(service_key=None, doors=iter([door()]))
     assert only.roles is LOGINS and only.authenticate("once_1").actor == "once:7"
-    assert denied("invented-service-key", only).reason == "invalid_credential"
+    assert denied(KEY, only).reason == "invalid_credential"
 
 
 def test_a_token_verifier_alone_is_enough_and_a_closed_guard_takes_none():
     only = guard(service_key=None, tokens=Tokens(good=OWNER))
     assert only.authenticate("good") is OWNER
-    assert denied("invented-service-key", only).reason == "expired"
+    assert denied(KEY, only).reason == "expired"
     for credential in (dict(tokens=Tokens()), dict(doors=[door()])):
         with pytest.raises(NoCredentialError):
             guard(service_key=None, closed=True, **credential)

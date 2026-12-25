@@ -26,13 +26,15 @@ from cogno_aegis.principals.errors import AccessRefused, NoCredentialError, Toke
 from cogno_aegis.principals.login import RefusalHook, tell
 from cogno_aegis.principals.roles import LoginRoles
 from cogno_aegis.principals.tokens import (CREDENTIAL_JWT, CREDENTIAL_MASTER_KEY, Principal,
-                                           TokenVerifier, secret_bytes)
+                                           TokenVerifier, check_secret)
 
 logger = logging.getLogger(__name__)
 
 #: The methods that do not write. Any other, one nobody has heard of included, is a write.
 SAFE_METHODS: FrozenSet[str] = frozenset({"GET", "HEAD", "OPTIONS"})
 _KNOWN_METHODS = SAFE_METHODS | {"POST", "PUT", "PATCH", "DELETE"}
+#: A service key has at least this many bytes: whoever holds it manages every company.
+MIN_SERVICE_KEY_BYTES = 32
 
 
 @dataclass(frozen=True)
@@ -141,7 +143,11 @@ class AccessGuard:
 
     * ``roles`` and ``routes`` — the host's tables;
     * ``service_key`` — a key whose holder is a global administrator and no login, so a long random
-      one (:func:`cogno_aegis.generate_secret`). Compared in constant time. ``None`` turns it off;
+      one (:func:`cogno_aegis.generate_secret`): the guard is not built with fewer than
+      :data:`MIN_SERVICE_KEY_BYTES` bytes. Compared in constant time. ``None`` turns it off;
+    * ``unsafe_allow_short_service_key`` — ``True`` builds it with a shorter one all the same, for a
+      host that has not changed its key yet. Unsafe: whoever guesses it is the platform. It is logged
+      every time a guard is built;
     * ``tokens`` — checks the logins' signed tokens. ``None`` turns them off;
     * ``doors`` — the per-call credentials it accepts;
     * ``service_actor`` — the actor of whoever holds the service key;
@@ -153,11 +159,13 @@ class AccessGuard:
     purpose: it takes no credential and refuses everybody."""
 
     def __init__(self, *, roles: LoginRoles, routes: RouteTable, service_key: Optional[str] = None,
+                 unsafe_allow_short_service_key: bool = False,
                  tokens: Optional[TokenVerifier] = None, doors: Sequence[CallDoor] = (),
                  service_actor: str = "service", closed: bool = False,
                  on_refused: Optional[RefusalHook] = None) -> None:
         if service_key is not None:
-            secret_bytes(service_key, "the service key")
+            check_secret(service_key, "the service key", needed=MIN_SERVICE_KEY_BYTES,
+                         allow_short=unsafe_allow_short_service_key, holder="AccessGuard")
         doors = tuple(doors)
         if (service_key is None and tokens is None and not doors) is not (closed is True):
             raise NoCredentialError("a guard needs a key, a token verifier or a door, and a closed one "

@@ -143,14 +143,14 @@ def test_a_long_token_is_refused_unread():
 @pytest.mark.parametrize("secret", ["", "   ", None, b"x" * 40, "\udcff" * 40], ids=ascii)
 def test_a_secret_that_is_not_one(secret):
     with pytest.raises(ValueError) as caught:
-        TokenVerifier(secret, audience="desk", allow_short_secret=True)
+        TokenVerifier(secret, audience="desk", unsafe_allow_short_secret=True)
     assert str(caught.value) == "the secret must be a text that is not blank"
 
 
 def test_a_short_secret_is_only_by_the_named_option():
     for almost in (False, None, 1, "true"):
         with pytest.raises(ValueError) as caught:
-            TokenVerifier("x" * 31, audience="desk", allow_short_secret=almost)
+            TokenVerifier("x" * 31, audience="desk", unsafe_allow_short_secret=almost)
         assert "xxx" not in str(caught.value)
     assert TokenVerifier("x" * 32, audience="desk")
     for length, algorithm in ((47, "HS384"), (63, "HS512")):
@@ -160,9 +160,12 @@ def test_a_short_secret_is_only_by_the_named_option():
 
 
 @pytest.mark.filterwarnings("ignore::jwt.warnings.InsecureKeyLengthWarning")
-def test_a_short_secret_that_was_allowed_works():
-    short = TokenVerifier("x" * 31, audience="desk", allow_short_secret=True)
-    assert short.verify(mint(secret="x" * 31)).actor == "login-1"
+def test_a_short_secret_that_was_allowed_works_and_is_logged_every_time(caplog):
+    for secret in ("x" * 31, "x" * 31, SECRET):
+        short = TokenVerifier(secret, audience="desk", unsafe_allow_short_secret=True)
+        assert short.verify(mint(secret=secret)).actor == "login-1"
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+        ("WARNING", f"event=short_secret_allowed class=TokenVerifier bytes={size}") for size in (31, 31, len(SECRET))]
 
 
 @pytest.mark.parametrize("algorithms", [(), "HS256", None, ("none",), ("HS256", "none"), ("RS256",), ("HS256", "RS256"),

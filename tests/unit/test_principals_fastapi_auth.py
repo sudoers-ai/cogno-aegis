@@ -28,7 +28,7 @@ PEOPLE = "/v1/company/{tenant_id}/people"
 USAGE = "/v1/company/{tenant_id}/usage"
 MODELS = "/v1/models"
 HOME = "/v1/home"
-KEY = "invented-service-key"
+KEY = "invented-service-key-0123456789abcdef"
 
 
 def someone(actor, role, tenant="acorn"):

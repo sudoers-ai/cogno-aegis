@@ -12,10 +12,13 @@ A signature proves what the login WAS when the token was minted. What it is now 
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable, ClassVar, Mapping, Optional, Sequence, Tuple
 
 from cogno_aegis.principals.errors import MissingPackageError, TokenRefused
+
+logger = logging.getLogger(__name__)
 
 #: :attr:`Principal.credential` of a caller with a signed token of its own.
 CREDENTIAL_JWT = "jwt"
@@ -91,15 +94,23 @@ class LoginClaims:
         return tuple(f for f in self.FIELDS if getattr(self, f) != getattr(current, f))
 
 
-def secret_bytes(value: Any, what: str) -> bytes:
-    """The bytes of a secret the host configured. ``ValueError`` for one that is blank or is not
-    text, naming ``what`` it is and never what it holds."""
+def check_secret(value: Any, what: str, *, needed: int, allow_short: Any, holder: str) -> None:
+    """``ValueError`` for a secret the host configured that is blank, is not text or has fewer than
+    ``needed`` bytes, naming ``what`` it is and never what it holds.
+
+    ``allow_short``, when it is the literal ``True``, lets a short one through. It is logged each
+    time, short or not, with the class that holds the secret and the length alone, so that an option
+    somebody left on is seen."""
     try:
-        if isinstance(value, str) and value.strip():
-            return value.encode("utf-8")
+        size = len(value.encode("utf-8")) if isinstance(value, str) and value.strip() else 0
     except UnicodeError:
-        pass
-    raise ValueError(f"{what} must be a text that is not blank")
+        size = 0
+    if not size:
+        raise ValueError(f"{what} must be a text that is not blank")
+    if allow_short is True:
+        logger.warning("event=short_secret_allowed class=%s bytes=%d", holder, size)
+    elif size < needed:
+        raise ValueError(f"{what} is shorter than {needed} bytes")
 
 
 def _said(value: Any) -> Optional[str]:
@@ -119,8 +130,9 @@ class TokenVerifier:
     """Checks the signed token of one login.
 
     * ``secret`` — shared with whatever mints the tokens. Shorter than its algorithms need
-      (:data:`HMAC_ALGORITHMS`) is refused, unless ``allow_short_secret=True``. Unsafe: it can be
-      guessed from one token;
+      (:data:`HMAC_ALGORITHMS`) is refused, unless ``unsafe_allow_short_secret=True``: it can be
+      guessed from one token. It is for a host that has not changed its secret yet, and it is logged
+      every time a verifier is built;
     * ``audience`` — who the token must be meant for. ``None`` is refused, unless
       ``accept_without_audience=True``. Unsafe: a token minted for another service with the same
       secret then opens this one. A token that names an audience is refused in that mode;
@@ -135,14 +147,15 @@ class TokenVerifier:
                  algorithms: Sequence[str] = ("HS256",),
                  read_claims: Callable[[Mapping[str, Any]], LoginClaims] = token_claims,
                  subject_when_missing: Optional[str] = None,
-                 accept_without_audience: bool = False, allow_short_secret: bool = False,
+                 accept_without_audience: bool = False,
+                 unsafe_allow_short_secret: bool = False,
                  max_chars: int = MAX_TOKEN_CHARS) -> None:
         if (isinstance(algorithms, (str, bytes)) or not algorithms
                 or any(a not in HMAC_ALGORITHMS for a in algorithms)):
             raise ValueError("algorithms must be a list of shared-secret algorithms")
         needed = max(HMAC_ALGORITHMS[a] for a in algorithms)
-        if len(secret_bytes(secret, "the secret")) < needed and allow_short_secret is not True:
-            raise ValueError(f"the secret is shorter than {needed} bytes")
+        check_secret(secret, "the secret", needed=needed, allow_short=unsafe_allow_short_secret,
+                     holder="TokenVerifier")
         if audience is None:
             if accept_without_audience is not True:
                 raise ValueError("an audience is required")
