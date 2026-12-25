@@ -16,11 +16,12 @@ key configured nobody gets in. The one door with no key is ``local_without_key=T
 that knows nothing on its machine relays requests; :func:`is_internal_request` is what it looks at.
 
 **A path is compared as the application behind reads it:** with its ``root_path`` and without it,
-and in every spelling that its router, or a file server mounted on it, takes for the same path. The
-middlewares answer before the router is asked, so a refusal is the same for every method and body.
-One that may lead somewhere else than it says (it has a ``..``, a backslash or a NUL in it, or an
-escape that hides one of them) is refused like a guarded one, whatever it is for: ``/files/../<folder>``
-is the folder that ``/files`` serves, and only the file server knows its name.
+and in every spelling that its router, or a file server mounted on it, takes for the same path. A
+``.`` is a name to the first and nothing to the second, so it is read both ways, and one guarded
+reading is enough. The middlewares answer before the router is asked, so a refusal is the same for
+every method and body. One that may lead somewhere else than it says (it has a ``..``, a backslash or
+a NUL in it, or an escape that hides one of them) is refused like a guarded one, whatever it is for:
+``/files/../<folder>`` is the folder that ``/files`` serves, and only the file server knows its name.
 
 Keys and secrets are the host's: this module reads no environment, and it never logs what a request
 carried, a path or an address.
@@ -31,10 +32,21 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
-import posixpath
 import re
 import urllib.parse
-from typing import Any, Awaitable, Callable, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 
 from cogno_aegis.errors import MissingExtraError
 from cogno_aegis.hmac_auth import compare_secret
@@ -84,8 +96,10 @@ def _same(presented: str, secret: Union[str, bytes]) -> bool:
 
 
 # ── the paths ────────────────────────────────────────────────────────────────────────
-#: The segments a path must begin with; ``None`` is any one segment.
+#: The segments a path must begin with, with none of ``_IDLE``; ``None`` is any one segment.
 _Pattern = Tuple[Optional[str], ...]
+#: The segments that a file server leaves out. To a router they are names like any other.
+_IDLE = ("", ".")
 
 
 def _may_climb(path: str) -> bool:
@@ -106,12 +120,13 @@ def _pattern(path: Any) -> _Pattern:
     if _may_climb(path):
         raise ValueError("a guarded path is written plainly: no '..', no backslash, no NUL")
     out: List[Optional[str]] = []
-    for part in path.rstrip("/").split("/"):
+    for part in path.split("/"):
         if _SPANNING.search(part):
             if not part.startswith("{"):
                 raise ValueError("a path parameter that spans segments must start its own")
             break
-        out.append(None if "{" in part else part)
+        if part not in _IDLE:
+            out.append(None if "{" in part else part)
     return tuple(out)
 
 
@@ -135,28 +150,36 @@ def _without(path: str, root: str) -> str:
 
 
 def _spellings(paths: Iterable[str]) -> List[List[str]]:
-    """The segments of each path, as it is and as the router or a file server may take it: with no
-    line break or slash at its end, no empty segment and no ``.`` or ``..``."""
-    given = set(paths)
-    plain = {posixpath.normpath("/" + path.rstrip("/\n").lstrip("/")) for path in given if path}
-    return [path.split("/") for path in given | plain]
+    """The segments of each path, as it is and without the line breaks and slashes at its end: a
+    router matches a path that ends in one as if it did not, and a file server drops the slashes."""
+    return [one.split("/") for one in {end for path in paths for end in (path, path.rstrip("/\n"))}]
+
+
+def _reached(pattern: _Pattern, parts: Iterable[str]) -> Iterator[Set[int]]:
+    """How much of ``pattern`` the segments may stand for, up to each of them. One in ``_IDLE`` is
+    read both ways, whatever its neighbours were read as: ``/{name}/x`` is reached by ``/./x``, by
+    ``/a/./x`` and by ``/././x``."""
+    at = {0}
+    for part in parts:
+        onward = {n + 1 for n in at if n < len(pattern)
+                  and (part if pattern[n] is None else pattern[n] == part)}
+        at = onward | at if part in _IDLE else onward
+        yield at
 
 
 def _under(pattern: _Pattern, spellings: Sequence[Sequence[str]]) -> bool:
-    return any(len(parts) >= len(pattern)
-               and all(part if want is None else want == part for want, part in zip(pattern, parts))
-               for parts in spellings)
+    return any(len(pattern) in at for parts in spellings for at in _reached(pattern, parts))
 
 
 def _under_past_mounts(pattern: _Pattern, spellings: Sequence[Sequence[str]]) -> bool:
     """:func:`_under` where an application that is mounted may read the path from its beginning,
     the prefix it is mounted on included: the pattern is cut wherever a prefix may end, and the
     path has to be under every piece. It covers more than one application does, never less."""
-    segments, reached = pattern[1:], {0}
-    for end in range(1, len(pattern)):
-        if any(_under(("", *segments[start:end]), spellings) for start in reached):
+    reached = {0}
+    for end in range(1, len(pattern) + 1):
+        if any(_under(pattern[start:end], spellings) for start in reached):
             reached.add(end)
-    return len(segments) in reached
+    return len(pattern) in reached
 
 
 # ── a guard in front of the router ───────────────────────────────────────────────────
@@ -206,11 +229,12 @@ class _PathGuard:
         if not isinstance(path, str) or (path and not path.startswith("/")) or _may_climb(path):
             return True                                      # not a path anybody can compare
         roots = _roots(self.app, scope)
-        seen = {_without(path, root) for root in roots} or {path}
+        read = {path, urllib.parse.unquote(path)}            # and as one that decodes it again
+        seen = {_without(one, root) for one in read for root in roots} or read
         under = _under
-        if (roots and path in seen) or path.rstrip("/").endswith("\n"):
+        if (roots and seen & read) or any(one.rstrip("/").endswith("\n") for one in read):
             # What a mount takes off a path is not at the start of one like these.
-            seen.add(path)
+            seen |= read
             under = _under_past_mounts
         spellings = _spellings(seen)
         return any(under(pattern, spellings) for pattern in self._listed(roots))
@@ -218,10 +242,10 @@ class _PathGuard:
     def _listed(self, roots: Iterable[str]) -> Iterable[_Pattern]:
         """The guarded paths, and without the ``root_path`` those that were listed with it."""
         yield from self._paths
-        for prefix in {tuple(root.split("/")) for root in roots}:
+        for prefix in {tuple(part for part in root.split("/") if part not in _IDLE) for root in roots}:
             for pattern in self._paths:
                 if pattern[:len(prefix)] == prefix:
-                    yield ("", *pattern[len(prefix):])
+                    yield pattern[len(prefix):]
 
 
 # ── the key, or this machine ─────────────────────────────────────────────────────────

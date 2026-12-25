@@ -5,6 +5,7 @@ was written, a stranger in front of the guard is refused; and what it serves on 
 through as it was, unless the path is one that may lead somewhere else (:func:`_climbs`)."""
 
 import itertools
+import random
 import re
 from urllib.parse import unquote, urlsplit
 
@@ -37,8 +38,10 @@ def _says(what):
 GUARDED = {
     "/metrics": "/metrics", "/jobs/{job:int}/log": "/jobs/7/log", "/dump/{rest:path}": "/dump/a/b",
     "/stats": "/stats/numbers", "/mixed/closed": "/mixed/closed", "/mixed/{kind}/table":
-    "/mixed/x/table", "/mixed/mixed/deep": "/mixed/mixed/deep", "/debug/{name}": "/debug/heap"}
-OPENED = ("/", "/open", "/open/some", "/debug/", "/jobs/7", "/metricsx", "/mixed/open", "/statsx")
+    "/mixed/x/table", "/mixed/mixed/deep": "/mixed/mixed/deep", "/debug/{name}": "/debug/heap",
+    "/api/rooms/{room}/turn": "/api/rooms/9/turn"}
+OPENED = ("/", "/open", "/open/some", "/debug/", "/jobs/7", "/metricsx", "/mixed/open", "/statsx",
+          "/api/rooms/9", "/api/rooms/9/view")
 
 
 def _routes():
@@ -48,6 +51,8 @@ def _routes():
         Route("/debug/", open_), Route("/jobs/{job:int}", open_), Route("/metricsx", open_),
         Route("/statsx", open_), Route("/metrics", hidden), Route("/jobs/{job:int}/log", hidden),
         Route("/dump/{rest:path}", hidden), Route("/debug/{name}", hidden),
+        Route("/api/rooms/{room}/turn", hidden), Route("/api/rooms/{room}", open_),
+        Route("/api/rooms/{room}/view", open_),
         Mount("/stats", app=Router(routes=[Route("/", hidden), Route("/numbers", hidden)])),
         Mount("/mixed", app=Router(routes=[
             Route("/open", open_), Route("/closed", hidden), Route("/{kind}/table", hidden),
@@ -175,8 +180,76 @@ async def test_the_same_with_a_root_path(root, prefixed, outside):
              for one in _written(path, every_character=False)}
     asked |= {root + path for path in OPENED}
     reached, turned, opened, strict = await _compare(bare, guarded, asked, "" if outside else root)
-    assert reached > 500 and turned > 30 and opened >= 8
+    assert reached > 500 and turned > 30 and opened >= 10
     assert strict <= {"//debug/"}
+
+
+#: What a segment is replaced by, or put next to: another reading of the path for somebody. An escape is
+#: one that was escaped twice, since a server decodes a path once.
+WORDS = (".", ".", ".", "..", "", "\n", ".\n", "%2e", "%2E", "%2e%2E", "%2F", "%2f", "%0a", "%0A", "%00", "%5c",
+         "\0", "\\", ";a=1", "x", "\u2024", "\u2025", "\uff0e", "\uff0e\uff0e", "%EF%BC%8E")
+
+
+def _disguised(draw):
+    """One of the known paths with up to three segments changed, and something after it or not."""
+    path = draw.choice((*GUARDED.values(), *OPENED))
+    parts = [part for part in path.split("/") if part]
+    for _ in range(draw.randrange(4)):
+        at = draw.randrange(len(parts) + 1)
+        parts[at:at + draw.randrange(2)] = [draw.choice(WORDS)]
+    if draw.random() < .2:                                   # one letter of it escaped, twice
+        at = draw.randrange(len(path))
+        parts = [part for part in (path[:at] + f"%{ord(path[at]):02x}" + path[at + 1:]).split("/") if part]
+    return "/" + "/".join(parts) + draw.choice(("", "", "\n", "\n", "/", "/\n", "\n/", "/.", "/.\n", ";a=1", "%0a"))
+
+
+def _plainly(path):
+    """What a path stands for to whoever decodes it to the end and resolves it: no escape, no ``.``, no
+    empty segment, no line break after it. A ``;`` and a dot that is not the ASCII one are letters."""
+    return "/" + "/".join(part for part in unquote(path).rstrip("/\n").split("/") if part not in ("", "."))
+
+
+async def test_a_path_in_disguise_is_refused_or_answered_as_what_it_stands_for():
+    bare = Starlette(routes=_routes())
+    guarded = InternalOnlyMiddleware(bare, paths=GUARDED)
+    draw, seen = random.Random(1225), {HIDDEN: 0, OPEN: 0, "stands for": 0}
+    for _ in range(8_000):
+        asked = _disguised(draw)
+        was, now = (await _get(bare, asked))[2], await _get(guarded, asked)
+        stands_for = (await _get(bare, _plainly(asked)))[2]
+        if was == HIDDEN or stands_for == HIDDEN or _climbs(asked):
+            assert now[::2] == (404, b'{"detail":"Not Found"}'), repr(asked)
+            seen[HIDDEN] += was == HIDDEN
+            seen["stands for"] += was != HIDDEN and stands_for == HIDDEN
+        elif was == OPEN and now[2] != OPEN:                 # stricter only where it can be a name too
+            assert {".", "", "\n"} & set(unquote(asked)[1:].split("/")), repr(asked)
+        else:
+            seen[OPEN] += was == OPEN
+    assert min(seen.values()) > 200, seen
+
+
+@pytest.mark.parametrize("path", [
+    "/api/rooms/./turn", "/api/rooms/./turn\n", "/api/rooms/./turn/", "/api/rooms/./turn/\n", "/debug/.", "/debug/.\n",
+    "/t/./files/private.txt", "/t/./files/./private.txt", "/t/./files//in/./private.txt/."])
+async def test_a_dot_is_a_name_to_the_router_and_nothing_to_the_folder(tmp_path, path):
+    """In one path it may be both: the name of a tenant here, and a step to nowhere further on."""
+    bare = Starlette(routes=[*_routes(), *_tree(tmp_path).router.routes])
+    listed = [*GUARDED, "/t/{tenant}/files/private.txt", "/t/{tenant}/files/in/private.txt"]
+    assert HIDDEN in ((await _get(bare, path))[2], (await _get(bare, path.rstrip("/\n")))[2])
+    for guarded in (InternalOnlyMiddleware(bare, paths=listed),
+                    GatewayOnlyMiddleware(bare, paths=listed, secret=None, header="X-Edge-Key")):
+        assert (await _get(guarded, path))[0] == 404
+
+
+@pytest.mark.parametrize("listed", ["/x//metrics", "/x/./metrics", "//x/metrics/", "/x/metrics/."])
+async def test_a_path_that_was_listed_with_a_segment_to_spare_is_guarded(listed):
+    """``prefix="/x/"`` and a route ``"/metrics"`` make such a path, and the router serves it as it is."""
+    bare = Starlette(routes=[Route("/x//metrics", _says(HIDDEN)), Route("/x/metrics", _says(HIDDEN)),
+                             Route("/x/./metrics", _says(HIDDEN)), Route("/x", _says(OPEN))])
+    guarded = InternalOnlyMiddleware(bare, paths=[listed])
+    for path in ("/x//metrics", "/x/metrics", "/x/./metrics", "/x//metrics\n", "/x/./metrics\n"):
+        assert (await _get(bare, path))[2] == HIDDEN and (await _get(guarded, path))[0] == 404
+    assert (await _get(guarded, "/x"))[2] == OPEN
 
 
 def _tree(top):
@@ -192,7 +265,8 @@ def _tree(top):
         (top / name).write_bytes(OUTSIDE)
     (site / "link.txt").symlink_to(top / "outside.txt")
     (site / "etc").symlink_to(top / "etc")
-    return Starlette(routes=[Mount("/files", app=StaticFiles(directory=site))])
+    return Starlette(routes=[Mount(at, app=StaticFiles(directory=site))
+                             for at in ("/files", "/t/{tenant}/files")])
 
 
 OUTSIDE = b"outside"
