@@ -418,6 +418,10 @@ durable store implements `AccountStore`:
   your own hashes are made with (at least `MIN_ITERATIONS`), `bcrypt_cost` that of the hashes you
   brought from elsewhere, or `None` when you hold none. While the `bcrypt` package is installed every
   login pays for one, so take it to `None` when the last one is gone.
+- A password has 1 to 4096 bytes and no NUL, and none is ever cut: `hash_password` raises
+  `ValueError` for any other, so say so in the form. bcrypt reads 72 bytes: a longer password does not
+  match a bcrypt hash you brought, even if the other system made it from the first 72. Its owner sets
+  a new one.
 - After a login, `needs_rehash(account.password_hash, iterations=…)` says that a hash is an old one;
   the password is at hand, so write a new one with `change_password(..., confirmed_address=None)`.
 

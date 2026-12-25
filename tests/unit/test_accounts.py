@@ -82,18 +82,46 @@ def test_an_empty_password_does_not_match_even_its_own_hash():
     assert is_password_hash(stored) and verify_password("", stored) is False
 
 
-@pytest.mark.parametrize("password", ["", None, 7, b"bytes", "x\ud800", "x" * 4097, "é" * 2049],
-                         ids=str.split("empty none number bytes surrogate long long-in-bytes"))
+@pytest.mark.parametrize("password", ["", None, 7, b"bytes", "x\ud800", "x" * 4097, "é" * 2049, "\0",
+                                      WORD + "\0", "a\0b"],
+                         ids=str.split("empty none number bytes surrogate long long-in-bytes nul nul-after "
+                                       "nul-inside"))
 def test_what_is_no_password_is_not_hashed(password):
     with pytest.raises(ValueError) as err:
         hash_password(password, iterations=ROUNDS)
     assert err.value.__context__ is None
-    assert str(err.value) == "a password of 1 to 4096 bytes is required"
+    assert str(err.value) == "a password of 1 to 4096 bytes, with no NUL, is required"
 
 
 def test_the_longest_password_is_one():
     stored = hash_password("x" * 4096, iterations=ROUNDS)
     assert verify_password("x" * 4096, stored) and not verify_password("x" * 4097, stored)
+
+
+@pytest.mark.parametrize("other", [WORD + "\0", WORD + "\0" * 9, "\0" + WORD, WORD + "\0" + WORD])
+def test_a_password_with_a_nul_is_not_the_one_without_it(other):
+    """HMAC pads a short key with NULs and bcrypt repeats it with one in between, so the hashes agree."""
+    salt = b"0123456789abcdef"
+    own = "$".join(("pbkdf2_sha256", "77", base64.b64encode(salt).decode(), base64.b64encode(
+        hashlib.pbkdf2_hmac("sha256", WORD.encode(), salt, 77)).decode()))
+    for stored in (own, bcrypt.hashpw(WORD.encode(), bcrypt.gensalt(rounds=4)).decode()):
+        assert verify_password(WORD, stored) is True
+        assert verify_password(other, stored) is False
+
+
+@pytest.mark.parametrize("cuts", [True, False], ids=["older", "installed"])
+def test_a_password_that_bcrypt_would_cut_does_not_match(monkeypatch, cuts):
+    """The older packages check the first 72 bytes and say nothing; a newer one raises."""
+    longest = "x" * 70 + "é"                                 # 72 bytes in 71 characters
+    stored = bcrypt.hashpw(longest.encode(), bcrypt.gensalt(rounds=4)).decode()
+    if cuts:
+        real = bcrypt.checkpw
+        monkeypatch.setattr(bcrypt, "checkpw", lambda given, hashed: real(given[:72], hashed))
+    assert verify_password(longest, stored) is True
+    for longer in (longest + "x", longest + "anything at all", longest + longest):
+        assert verify_password(longer, stored) is False
+    own = hash_password(longest, iterations=ROUNDS)          # and PBKDF2 reads all of it
+    assert verify_password(longest, own) and not verify_password(longest + "x", own)
 
 
 @pytest.mark.parametrize("iterations", [0, 1, -1, MIN_ITERATIONS - 1, True, 1.5, None, "200000", 10 ** 9],
@@ -302,6 +330,19 @@ async def test_a_login_costs_the_same_whoever_is_asked_about(work, password):
         assert costs["nobody"] == (ROUNDS, 2 ** COST)
     assert opened == ({name for name in asked if name.split()[0] in ("good", "pbkdf2", "bcrypt")}
                       if password == WORD else set())
+
+
+async def test_a_password_that_bcrypt_would_cut_costs_the_same_too(work, monkeypatch):
+    for name in ("hashpw", "checkpw"):                       # as the older packages do
+        real = getattr(bcrypt, name)
+        monkeypatch.setattr(bcrypt, name, lambda given, stored, real=real: real(given[:72], stored))
+    own = _account(password_hash=hash_password(WORD, iterations=ROUNDS))
+    costs = set()
+    for account in (None, own, replace(own, password_hash=_bcrypt_hash(4)), replace(own, active=False)):
+        work()
+        assert await checked_login(account, "x" * 100, **CHEAP) is None
+        costs.add(work())
+    assert costs == {(ROUNDS, 0)}
 
 
 async def test_the_store_asks_for_the_cost_it_was_given(work):

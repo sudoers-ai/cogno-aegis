@@ -74,29 +74,33 @@ DEFAULT_BCRYPT_COST = 12
 _MIN_BCRYPT_COST, _MAX_BCRYPT_COST = 4, 16
 #: A longer password is refused, whoever sends it: hashing it is work that grows with it.
 _MAX_PASSWORD_BYTES = 4096
+#: bcrypt reads this much of a password and no more. Its older packages cut a longer one in silence, so
+#: that whatever follows byte 72 is as good as the right thing; here it does not match.
+_MAX_BCRYPT_BYTES = 72
 _BCRYPT = re.compile(r"\$2[aby]\$([0-9]{2})\$[./A-Za-z0-9]{53}")
 
 
 def hash_password(password: str, *, iterations: int = DEFAULT_ITERATIONS) -> str:
     """``pbkdf2_sha256$iterations$salt$hash``, with a random salt per call. An empty password is
-    refused: it would be a password everybody knows. So is one of more than 4096 bytes, and a
-    number of ``iterations`` below :data:`MIN_ITERATIONS`."""
+    refused: it would be a password everybody knows. So is one of more than 4096 bytes (nothing is
+    cut), one with a NUL in it, and a number of ``iterations`` below :data:`MIN_ITERATIONS`."""
     given = _bytes_of(password)
     if not given:
-        raise ValueError(f"a password of 1 to {_MAX_PASSWORD_BYTES} bytes is required")
+        raise ValueError(f"a password of 1 to {_MAX_PASSWORD_BYTES} bytes, with no NUL, is required")
     _check_iterations(iterations)
     salt = os.urandom(16)
     return _written(iterations, salt, hashlib.pbkdf2_hmac("sha256", given, salt, iterations))
 
 
 def _bytes_of(password: Any) -> bytes:
-    """The bytes of a password; none for what is not text, has none (a lone surrogate) or is too
-    long. It never raises: the error of a failed encoding holds the whole password."""
+    """The bytes of a password; none for what is not text, has none (a lone surrogate), is too long
+    or has a NUL: HMAC and bcrypt pad a key with NULs, so ``word`` and ``word\\0`` would be one password
+    to them. It never raises: the error of a failed encoding holds the whole password."""
     try:
         given = password.encode() if isinstance(password, str) else b""
     except UnicodeError:
         return b""
-    return given if len(given) <= _MAX_PASSWORD_BYTES else b""
+    return given if len(given) <= _MAX_PASSWORD_BYTES and b"\0" not in given else b""
 
 
 def _check_iterations(iterations: Any) -> None:
@@ -164,7 +168,8 @@ def verify_password(password: str, stored: str) -> bool:
     an exception, for an empty password and for anything that is not a hash this module reads.
 
     A bcrypt hash (``$2a$``, ``$2b$``, ``$2y$``) is checked with the ``bcrypt`` package. Without it
-    the password does not match, and a warning says why."""
+    the password does not match, and a warning says why. bcrypt reads 72 bytes, so a longer password
+    does not match either, even where the hash was made from the first 72 of it."""
     given = _bytes_of(password)
     if not given or not is_password_hash(stored):
         return False
@@ -172,13 +177,15 @@ def verify_password(password: str, stored: str) -> bool:
     if held is not None:
         iterations, salt, digest = held
         return compare_secret(hashlib.pbkdf2_hmac("sha256", given, salt, iterations), digest) is True
+    if len(given) > _MAX_BCRYPT_BYTES:
+        return False
     try:
         import bcrypt
         return bcrypt.checkpw(given, stored.encode()) is True
     except ImportError:
         logger.warning("event=bcrypt_unavailable reason=not_installed — "
                        "install cogno-aegis[bcrypt] to check this hash")
-    except Exception:  # noqa: BLE001 — too long, a NUL byte: whatever bcrypt refuses is no match
+    except Exception:  # noqa: BLE001 — whatever bcrypt refuses is no match
         pass
     return False
 
@@ -203,6 +210,8 @@ def _checked_at_full_cost(password: str, stored: str, iterations: int,
 
 
 def _spend_bcrypt(given: bytes, costs: Iterable[int]) -> None:
+    if len(given) > _MAX_BCRYPT_BYTES:
+        return                                               # nobody's hash is checked with it either
     try:
         import bcrypt
         for cost in costs:

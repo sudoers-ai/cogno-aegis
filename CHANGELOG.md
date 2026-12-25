@@ -54,7 +54,9 @@
   address somebody else typed is not proven until a password is set through what was mailed to it,
   and the proof is that address (`confirmed_address`): until then the account opens nothing and does
   not hold the address (`stored_address`, `read_address`). `ScopedCodeStore` keeps the one-time codes
-  of one door, and of one company, apart from every other's.
+  of one door, and of one company, apart from every other's. No password is cut: one with a NUL in it
+  or longer than 4096 bytes is refused, and one longer than the 72 bytes bcrypt reads matches no
+  bcrypt hash.
 - `AccountConflictError` (a closed reason, never the address; also a `ValueError`).
 - `OAuthExchangeError` (a closed reason and the HTTP status, nothing of the request or the
   answer) and `MissingExtraError` (which extra to install; also an `ImportError`).
