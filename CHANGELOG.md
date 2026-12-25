@@ -30,6 +30,16 @@
     `company_domain_problem` (`not_a_domain`, `public_provider`), `email_domain`, `mask_email`,
     `name_for_mail`.
 - `LOGGING.md` lists the events of `recovery`, and a test keeps the list equal to the code.
+- `cogno_aegis.oauth`: a tenant's OAuth grant. `OAuthVault` (protocol) and `InMemoryOAuthVault`
+  keep the app credentials and the tokens, encrypted by the cipher they are given;
+  `sign_oauth_state` / `verify_oauth_state` are a signed, time-bound `state` that is good once and
+  only in the browser it was minted for (`UsedStates`, the protocol of the store a host keeps for
+  it, and `InMemoryUsedStates`);
+  `google_client_credentials`, `build_google_auth_url` and `exchange_google_code` are Google's
+  side of the flow (`httpx`, from the new `oauth` extra); `holds_scope`, `granted_scopes`,
+  `missing_scopes` and `feature_status` read a grant against scopes the host passes.
+- `OAuthExchangeError` (a closed reason and the HTTP status, nothing of the request or the
+  answer) and `MissingExtraError` (which extra to install; also an `ImportError`).
 
 ## 0.1.1 — 2026-11-11
 

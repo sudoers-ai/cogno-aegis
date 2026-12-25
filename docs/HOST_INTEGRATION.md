@@ -248,19 +248,83 @@ looking the login up, and answer its `False` exactly like a wrong password. It c
 The events are in `LOGGING.md`; none carries a code, a token, an address
 or a person. Keep it so in the callbacks: an exception text of yours is never logged, only its class.
 
-## 5. Logging
+## 5. OAuth grants
 
-The library emits `key=value` lines: warnings (an input rejected; a crisis pattern matched,
-locale only, never the text; a limit of `recovery` reached, or a record of it that cannot be
-read) and, for the invites, what was done with one. It logs no keys, codes, tokens, secrets,
-signatures or plaintext.
+`cogno_aegis.oauth` holds the whole of a consent except the two routes, which are yours.
+
+**It is a grant of access to a provider's account, not a login**: it never says who the person at the
+browser is, so do not open a session from it. No ID token is read, so there is no `nonce`, no
+verified e-mail and no hosted-domain (`hd`) check; and there is no PKCE, because the code is
+exchanged by a server that holds the client's secret.
+
+```python
+from cogno_aegis import generate_secret
+from cogno_aegis.oauth import (
+    build_google_auth_url, exchange_google_code, google_client_credentials,
+    sign_oauth_state, verify_oauth_state,
+)
+from cogno_aegis.errors import OAuthExchangeError
+
+async def connect(tenant_id):                         # behind your own admin guard
+    creds = await vault.get_credentials(tenant_id, "google")
+    browser = generate_secret()
+    set_cookie("oauth_browser", browser, httponly=True, secure=True, samesite="lax", max_age=300)
+    return build_google_auth_url(
+        creds.client_id, redirect_uri=CALLBACK, scopes=SCOPES,
+        state=sign_oauth_state("google", tenant_id, STATE_SECRET, browser=browser))
+
+async def callback(code, state):                      # public: the browser comes back here
+    who = await verify_oauth_state(
+        state, STATE_SECRET, provider="google", browser=read_cookie("oauth_browser"),
+        used=used_states, max_age=300)
+    if who is None or not code:
+        return reject()
+    provider, tenant_id = who
+    creds = await vault.get_credentials(tenant_id, provider)
+    try:
+        tokens = await exchange_google_code(
+            creds, code=code, redirect_uri=CALLBACK, requested_scopes=SCOPES)
+    except OAuthExchangeError as exc:                 # exc.reason, exc.status: safe to log
+        return reject()
+    await vault.set_tokens(tenant_id, provider, tokens)
+```
+
+- **The state belongs to one browser.** `browser` is a random value in a cookie, or the id of the
+  session the admin is logged in with; a state shown by any other browser is refused. The cookie is
+  `SameSite=Lax`: the provider sends the browser back from another site, and a `Strict` cookie would
+  not come with it.
+- **The state is good once, and you keep the list.** `used_states` implements `UsedStates`, one
+  method: `claim(key, ttl_seconds)` answers `True` the first time and `False` afterwards, atomically,
+  for every process that may answer the callback. In Redis it is
+  `bool(await redis.set(key, "1", nx=True, ex=ttl_seconds))`; in SQL, an `INSERT` into a table whose
+  key is unique, with the rows deleted once `ttl_seconds` have passed. Anything but `True`, a failure
+  included, refuses the callback. `InMemoryUsedStates` is for one process.
+- **The callback says whose it is.** A state minted for another `provider` is refused.
+- **Your scopes are arguments.** `requested_scopes` is what the consent URL asked for: a provider
+  that does not mention `scope` in its answer granted exactly that.
+- **The vault takes a cipher or an explicit `None`.** `InMemoryOAuthVault` is for development and
+  tests; a durable one implements `OAuthVault` and encrypts the same four fields (client secret,
+  access token, refresh token, scopes).
+- **Consent is granular.** `feature_status(tokens, features)` says, per feature, which scope is
+  missing. If a scope can also be held through a broader one, write the pair in `supersets`; if
+  your older grants never recorded their scopes, pass the list they were asked for as
+  `unrecorded`. Without either, only what was recorded counts.
+- `google_client_credentials(body)` reads the file Google lets an admin download and refuses with
+  one of two reasons (`CLIENT_JSON_MISSING`, `CLIENT_JSON_SERVICE_ACCOUNT`), for you to word.
+
+## 6. Logging
+
+The library emits `key=value` lines: an input rejected, a crisis pattern matched (locale
+only, never the text), a limit of `recovery` reached or a record of it that cannot be read, what was
+done with an invite, and a store of used OAuth states that failed.
+It logs no keys, codes, secrets, tokens, signatures or plaintext.
 Configure level per package: `logging.getLogger("cogno_aegis").setLevel("INFO")`.
 See [../LOGGING.md](../LOGGING.md).
 
-## 6. What aegis does NOT do (host / other libs)
+## 7. What aegis does NOT do (host / other libs)
 
-- **RBAC / permissions**, **credential storage**, **budget/cost guards**, **OAuth
-  flows** — CoreDB-coupled; out of this pure slice.
+- **RBAC / permissions**, **durable stores**, **budget/cost guards**, **HTTP routes** —
+  the host's: aegis gives the protocols and the checks they are built from.
 - **Key management / rotation / KMS** — the host owns key lifecycle; aegis only
   uses the key you hand it.
 - **Policy** — fail-open vs fail-closed on a missing webhook secret, what to do on

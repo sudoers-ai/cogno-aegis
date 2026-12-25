@@ -18,10 +18,11 @@ The groups:
 * **recovery** — getting in without the usual key: a one-time code in a conversation, a
   password-reset link, the invite of a new company, the brake on guessing a password.
   Import it from ``cogno_aegis.recovery``.
+* **oauth** — a tenant's OAuth grant, not a login (vault, signed state, code exchange, scopes).
+  Import it from ``cogno_aegis.oauth``; the exchange needs the ``oauth`` extra.
 
-The first three are adapted from the parent cogno's ``core/{crypto,auth,input_guard}.py``. RBAC,
-credential storage and budget guards (CoreDB-coupled) are intentionally out of
-this slice.
+The first three are adapted from the parent cogno's ``core/{crypto,auth,input_guard}.py``.
+Durable stores, RBAC tables and budget guards stay with the host.
 """
 
 from importlib.metadata import PackageNotFoundError
@@ -34,7 +35,13 @@ except PackageNotFoundError:  # source tree without an installed dist (e.g. vend
 
 
 from cogno_aegis.crypto import ENC_PREFIX, Cipher, derive_key
-from cogno_aegis.errors import AegisError, CryptoUnavailableError, DecryptionError
+from cogno_aegis.errors import (
+    AegisError,
+    CryptoUnavailableError,
+    DecryptionError,
+    MissingExtraError,
+    OAuthExchangeError,
+)
 from cogno_aegis.hmac_auth import (
     SHA256_PREFIX,
     compare_secret,
@@ -70,4 +77,6 @@ __all__ = [
     "AegisError",
     "CryptoUnavailableError",
     "DecryptionError",
+    "MissingExtraError",
+    "OAuthExchangeError",
 ]

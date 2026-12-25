@@ -6,10 +6,10 @@ screen, and the flows that let somebody in without the usual key.
 Infra-agnostic, host-injected, **fail-loud**, deps-minimal.
 
 > _aegis_ (αἰγίς) — the shield. The pure, reusable security core extracted from the
-> parent Cogno SaaS (`core/{crypto,auth,input_guard}.py`). Logins, roles and budgets stay
-> **with the host**. What `cogno_aegis.recovery` keeps, in the store the host gives it, ends by
-> itself: digests, counts, and an open hold, which has in it the e-mail address its code goes to
-> and the name of the person.
+> parent Cogno SaaS (`core/{crypto,auth,input_guard}.py`). What needs a database or a
+> product's own rules (durable stores, RBAC tables, budget guards) stays **with the host**. What
+> `cogno_aegis.recovery` keeps, in the store the host gives it, ends by itself: digests, counts, and
+> an open hold, which has in it the e-mail address its code goes to and the name of the person.
 
 ## Why
 
@@ -21,6 +21,9 @@ read its key straight from environment variables. cogno-aegis inverts both:
   reads no environment and holds no global state.
 - **Fail loud** — a missing backend or a bad key/ciphertext **raises**
   (`CryptoUnavailableError` / `DecryptionError`); it never degrades to plaintext.
+- **Refuse by default** — in every check that lets somebody in, an exception, an empty
+  answer or a value that cannot be read is a refusal, and a switch that opens something
+  is armed only by the literal `True`.
 - **Core signals, host decides** — the input guard returns a structured
   `GuardResult`, never user-facing text. The host renders the message.
 
@@ -29,6 +32,7 @@ read its key straight from environment variables. cogno-aegis inverts both:
 ```bash
 pip install cogno-aegis            # hmac + input-guard + recovery (stdlib only, zero deps)
 pip install "cogno-aegis[crypto]"  # + AES-256-GCM (pulls `cryptography`)
+pip install "cogno-aegis[oauth]"   # + the OAuth code exchange (pulls `httpx`)
 ```
 
 ## The primitives
@@ -146,6 +150,38 @@ Three things a host has to know before it uses this, all in
 [docs/HOST_INTEGRATION.md](docs/HOST_INTEGRATION.md#4-recovery-codes-reset-links-invites-and-the-login-brake):
 call `address_changed` whenever the address of a login changes, watch the count of codes of a company,
 and have Redis 6.2 or later.
+
+### 5. `oauth` — a tenant's OAuth grant
+
+```python
+from cogno_aegis.oauth import (
+    InMemoryOAuthVault, InMemoryUsedStates, build_google_auth_url, exchange_google_code,
+    feature_status, sign_oauth_state, verify_oauth_state,
+)
+
+vault = InMemoryOAuthVault(cipher=cipher)            # tokens encrypted, one set per tenant+provider
+used = InMemoryUsedStates()                          # or your own UsedStates, shared by every process
+
+# `browser` is a random value in a cookie of this browser
+state = sign_oauth_state("google", tenant_id, state_secret, browser=browser)
+url = build_google_auth_url(client_id, redirect_uri=callback, state=state, scopes=MY_SCOPES)
+
+# in the callback
+who = await verify_oauth_state(request_state, state_secret, provider="google",
+                               browser=cookie, used=used, max_age=300)  # (provider, tenant) or None
+tokens = await exchange_google_code(creds, code=code, redirect_uri=callback,
+                                    requested_scopes=MY_SCOPES)         # or OAuthExchangeError
+await vault.set_tokens(who[1], who[0], tokens)
+
+feature_status(tokens, {"calendar": CALENDAR_SCOPES}, supersets=MY_BROADER_SCOPES)
+```
+
+This is a **grant** of access to a provider's account, not a login: it does not say who the person
+at the browser is. A `state` is good once, and only in the browser it was minted for.
+
+The scopes, the features and the table of broader scopes are the host's, always arguments. A
+durable vault implements the `OAuthVault` protocol. Tokens and secrets are left out of every
+`repr`, and a failed exchange raises with a closed reason and the HTTP status, nothing else.
 
 ## Design
 

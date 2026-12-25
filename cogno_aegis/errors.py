@@ -9,6 +9,8 @@ failed), aegis **raises** — a security primitive must never fail open.
 
 from __future__ import annotations
 
+from typing import Optional
+
 
 class AegisError(RuntimeError):
     """Base class for every error raised by cogno-aegis."""
@@ -29,3 +31,32 @@ class DecryptionError(AegisError):
     AES-GCM is authenticated, so this also fires when the auth tag does not
     verify (i.e. the data was modified after encryption).
     """
+
+
+class MissingExtraError(AegisError, ImportError):
+    """A function that needs an optional package was called without it.
+
+    ``extra`` is the name to install (``pip install "cogno-aegis[<extra>]"``) and ``package`` the
+    distribution that was not found. Still an ``ImportError`` for a caller that expects one.
+    """
+
+    def __init__(self, extra: str, package: str) -> None:
+        super().__init__(f"this needs the '{package}' package: "
+                         f'pip install "cogno-aegis[{extra}]"')
+        self.extra = extra
+        self.package = package
+
+
+class OAuthExchangeError(AegisError):
+    """An authorization code did not become a grant.
+
+    ``reason`` is one of a closed set (``unreachable``, ``refused``, ``unreadable``,
+    ``no_access_token``, ``unreadable_scope``) and ``status`` the HTTP status when there was an
+    answer. Nothing the provider wrote and nothing of the request is in it.
+    """
+
+    def __init__(self, reason: str, status: Optional[int] = None) -> None:
+        super().__init__(f"token exchange failed: {reason}"
+                         + (f" (HTTP {status})" if status is not None else ""))
+        self.reason = reason
+        self.status = status
