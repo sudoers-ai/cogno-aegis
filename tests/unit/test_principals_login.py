@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from cogno_aegis.accounts import ANY_TENANT, MIN_ITERATIONS, InMemoryAccountStore
 from cogno_aegis.principals import AccessRefused, ActiveLoginCheck, LoginClaims
 from cogno_aegis.principals import login as login_module
 
@@ -223,3 +224,34 @@ async def test_a_hook_that_fails_does_not_change_the_answer(caplog):
         await check.require_active("nara", GOOD)
     assert caught.value.status == 401 and "private words" not in caplog.text
     assert caplog.records[-1].getMessage() == "event=refusal_hook_failed error=KeyError"
+
+
+async def test_the_account_store_is_read_through_a_view_of_it():
+    """`docs/HOST_INTEGRATION.md`: an `AccountStore` wants the company and says nothing of the platform, so
+    handed over as it is nobody passes. An account nobody has proven does not pass either way."""
+    accounts = InMemoryAccountStore(iterations=MIN_ITERATIONS)
+    address = "nara@example.com"
+    proven = await accounts.create(email=address, password="a long password", tenant_id="acorn", role="OWNER",
+                                   confirmed_address=address)
+    invited = await accounts.create(email="ivo@example.com", password="another password", tenant_id="acorn",
+                                    role="OWNER", confirmed_address=None)
+
+    class LoginRows:
+        async def get(self, user_id):
+            account = await accounts.get(user_id, tenant_id=ANY_TENANT)
+            if account is None or account.may_log_in is not True:
+                return None
+            return row(role=account.role, tenant_id=account.tenant_id, password_hash=account.password_hash)
+
+    def claims(account):
+        return LoginClaims("OWNER", "acorn", False, mark(account.password_hash))
+
+    for store, answers in ((accounts, (503, 503)), (LoginRows(), (200, 401))):
+        check, seen = ActiveLoginCheck(store, password_mark=mark, ttl_s=0), []
+        for account in (proven, invited):
+            try:
+                await check.require_active(account.id, claims(account))
+                seen.append(200)
+            except AccessRefused as refusal:
+                seen.append(refusal.status)
+        assert tuple(seen) == answers

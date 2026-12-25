@@ -36,6 +36,7 @@ pip install "cogno-aegis[crypto]"  # + AES-256-GCM (pulls `cryptography`)
 pip install "cogno-aegis[oauth]"   # + the OAuth code exchange (pulls `httpx`)
 pip install "cogno-aegis[fastapi]" # + the gateway guard as a FastAPI dependency
 pip install "cogno-aegis[bcrypt]"  # + bcrypt password hashes brought from elsewhere
+pip install "cogno-aegis[jwt]"     # + the signed tokens of a login (pulls `PyJWT`)
 ```
 
 ## The primitives
@@ -241,6 +242,57 @@ owner of the mailbox can still sign up. It becomes an account like the others wh
 through what was mailed to that address (`change_password(..., confirmed_address=mailed_to)`): the
 proof is the address itself, so a link mailed to one never proves another. A code opens only the
 door, and the company, it was sent for.
+
+### 8. `principals` — who is calling, and what they may do
+
+```bash
+pip install "cogno-aegis[jwt]"          # signed tokens
+pip install "cogno-aegis[jwt,fastapi]"  # + the guard as FastAPI dependencies
+```
+
+The library knows no role, route or company: the tables of roles, routes and rules stay with the host and
+come in as arguments. What it fixes is the direction of every doubt, which is a refusal.
+
+```python
+from cogno_aegis import generate_secret
+from cogno_aegis.principals import (AccessGuard, AccessRefused, LoginRoles, RoleSet, RouteCall,
+                                    RouteTable)
+
+roles = RoleSet(names=("VISITOR", "CLERK", "OWNER"), least="VISITOR", admin="OWNER")
+roles.coerce(" clerk ")      # "CLERK": blanks and case are the one normalisation
+roles.coerce("chief")        # "VISITOR": a role nobody declared is the least privileged
+roles.is_staff(None)         # False
+
+key = generate_secret()      # at least 32 bytes, or there is no guard
+guard = AccessGuard(
+    roles=LoginRoles(admin="OWNER", platform=frozenset({"OPERATOR"})),
+    routes=RouteTable(tenant_fragments=("/company/{tenant_id}",)),
+    service_key=key,         # and/or tokens=TokenVerifier(secret, audience=…)
+)
+caller = guard.authenticate(key)
+guard.authorize(caller, RouteCall("GET", "/company/{tenant_id}/people", path_tenant="acorn"))
+try:
+    guard.authenticate("something else")
+except AccessRefused as refused:
+    print(refused.status, refused.detail)     # 401 invalid credential
+```
+
+| Module | What it answers |
+|---|---|
+| `roles` | what a role name means; unknown, blank or malformed is the least privileged |
+| `resolvers` | which caller and which company a request is; it believes the request only by a named option |
+| `tokens`, `login` | who a signed token names, and whether that login still is what the token says |
+| `guard`, `fastapi_auth` | may this caller make this call; every company it names is the caller's own, and a route in no list is the platform's |
+| `request_path`, `request_body` | the full path of a route, with its mounts and prefixes; the companies a JSON body names |
+| `internal_calls` | a credential that lives for one call: one company, one method, one route |
+| `marking` | who may give or take a role or a persona; no rule means no |
+| `grants` | who may reach a persona that administers |
+| `company_status` | may this company still be served; what cannot be read is switched off |
+
+[docs/GUARD.md](docs/GUARD.md) says what a host declares for the guard to look in the right place.
+
+Every way of loosening one of these is an option with a name, armed by the literal `True`, and its
+docstring says why it is unsafe.
 
 ## Design
 

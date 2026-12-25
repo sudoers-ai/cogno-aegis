@@ -80,9 +80,10 @@
     query and in the body, is the caller's own, or the call is refused. A route in no list of the
     `RouteTable` is the platform's, a read of a company is its administrator's unless it is in
     `open_reads`, and a guard with no credential to check does not start (`NoCredentialError`). A
-    service key has at least 32 bytes. A route is decided by its full path, with every mount and
-    every prefix, and one whose full path cannot be told is refused. A company in a body is read from
-    `application/json` alone, up to 64 KiB (`413`) and for 5 seconds (`408`).
+    service key has at least 32 bytes, and one of nothing but blanks (`is_blank_secret`) is refused
+    whatever its length, as the secret of the tokens is. A route is decided by its full path, with
+    every mount and every prefix, and one whose full path cannot be told is refused. A company in a
+    body is read from `application/json` alone, up to 64 KiB (`413`) and for 5 seconds (`408`).
     `principals.fastapi_auth` turns it into FastAPI dependencies (the `fastapi` extra).
   - `CallCredentials`, `CallPolicy` and `LinkCallCredentials`: a credential that lives for one call
     and names its company, its method and its route.

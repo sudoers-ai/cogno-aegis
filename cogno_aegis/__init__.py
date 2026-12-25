@@ -26,6 +26,9 @@ The groups:
   FastAPI dependency, with the ``fastapi`` extra.
 * **accounts** — login accounts (passwords, addresses nobody has proven yet, a store
   protocol, one-time codes kept apart by door). Import it from ``cogno_aegis.accounts``.
+* **principals** — who is calling, and what they may do, by the tables of roles and routes the
+  host passes in. Import it from ``cogno_aegis.principals``; signed tokens need the ``jwt``
+  extra, and the FastAPI dependencies the ``fastapi`` one.
 
 The first three are adapted from the parent cogno's ``core/{crypto,auth,input_guard}.py``.
 Durable stores, budget guards and what each role may do stay with the host.
