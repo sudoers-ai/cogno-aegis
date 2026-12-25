@@ -13,7 +13,7 @@ from urllib.parse import unquote, urlsplit
 import pytest
 from fastapi import APIRouter, FastAPI
 from starlette.applications import Starlette
-from starlette.routing import Mount, Route, Router
+from starlette.routing import Match, Mount, Route, Router
 from starlette.staticfiles import StaticFiles
 
 from cogno_aegis import asgi
@@ -35,6 +35,11 @@ def _says(what):
             await self.send({"type": "http.response.body", "body": what})
     return Endpoint
 
+
+#: Does the router that is installed take a path with a line break after it for the path without it?
+#: Starlette does up to 1.11.0. Where it does not, the guard is only stricter than it has to be.
+DROPS_A_LINE_BREAK = Route("/a", _says(OPEN)).matches(
+    {"type": "http", "method": "GET", "path": "/a\n", "root_path": ""})[0] is Match.FULL
 
 #: What is guarded, as a host lists it, and a path that reaches it.
 GUARDED = {
@@ -383,14 +388,16 @@ def test_a_path_that_may_climb_cannot_be_listed():
     ("/tools/numbers\n", ""), ("/tools//numbers\n", ""), ("/tools/table\n", ""), ("/tools/table", "/s"),
     ("/tools/numbers", "/s"), ("/s/tools/numbers\n", "/s")])
 async def test_an_application_that_is_mounted_may_read_the_whole_path(path, root):
-    """What the mounted application answers is compared with what its own listing guards."""
+    """What the mounted application answers is compared with what its own listing guards. A router that
+    drops no line break finds nothing at a path that ends in one, and the guard refuses it as well."""
     inside = Router(routes=[Route(there, _says(HIDDEN)) for there in (
         "/numbers", "/{kind}/table", "/tools/numbers", "/s/tools/numbers")])
     bare = Starlette(routes=[Mount("/tools", app=inside), Route("/tool", _says(OPEN))])
     listed = ["/tools/numbers", "/tools/{kind}/table", "/tools/tools/numbers", "/tools/s/tools/numbers"]
     guarded = InternalOnlyMiddleware(bare, paths=listed)
-    assert (await _get(bare, path, root))[2] == HIDDEN
-    assert (await _get(guarded, path, root))[0] == 404
+    reached = DROPS_A_LINE_BREAK or not path.endswith("\n")
+    assert (await _get(bare, path, root))[::2] == ((200, HIDDEN) if reached else (404, b"Not Found"))
+    assert (await _get(guarded, path, root))[::2] == (404, b'{"detail":"Not Found"}')
     assert (await _get(guarded, "/tool", root))[2] == OPEN
 
 
@@ -398,8 +405,9 @@ async def test_the_whole_path_a_mounted_application_reads_has_the_root_path_too(
     inside = Router(routes=[Route("/s/tools/numbers", _says(HIDDEN))])
     bare = Starlette(routes=[Mount("/tools", app=inside)])
     guarded = InternalOnlyMiddleware(bare, paths=["/tools/s/tools/numbers"])
-    assert (await _get(bare, "/s/tools/numbers\n", "/s"))[2] == HIDDEN
-    assert (await _get(guarded, "/s/tools/numbers\n", "/s"))[0] == 404
+    assert (await _get(bare, "/s/tools/numbers\n", "/s"))[::2] == (
+        (200, HIDDEN) if DROPS_A_LINE_BREAK else (404, b"Not Found"))
+    assert (await _get(guarded, "/s/tools/numbers\n", "/s"))[::2] == (404, b'{"detail":"Not Found"}')
 
 
 @pytest.mark.parametrize("mounts, listed, whole", [
