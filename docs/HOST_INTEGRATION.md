@@ -389,17 +389,80 @@ route, `dependencies=[Depends(guard)]`. A dependency runs after the router and a
 parsed: the route does not run, but another method still reads 405 and a broken body 422. Use the
 middleware for a route that may be closed.
 
-## 8. Logging
+## 8. Login accounts
+
+`cogno_aegis.accounts` keeps who may log in. `InMemoryAccountStore` is for development and tests; a
+durable store implements `AccountStore`:
+
+- `stored_address(account)` goes in a **unique** column, and `read_address` reads it back. A proven
+  account holds the address itself (one in the whole deployment); an unproven one holds
+  `unproven:<company>:<address>` (one per company, in nobody's way).
+- `(tenant_id, identity_id)` is unique where there is an `identity_id`.
+- `change_password` compares and writes in one statement, so of two at once one lands: the account's
+  id, that it is active, its hash and, where there is a `confirmed_address`, its address. It is the
+  only write that proves an address.
+- `authenticate` is `checked_login(await self.get_by_email(email), password, iterations=…,
+  bcrypt_cost=…)`: a refusal then costs the same whether or not the address has an account, and
+  whatever its hash was made with. Both numbers are the highest you have stored: `iterations` what
+  your own hashes are made with (at least `MIN_ITERATIONS`), `bcrypt_cost` that of the hashes you
+  brought from elsewhere, or `None` when you hold none. While the `bcrypt` package is installed every
+  login pays for one, so take it to `None` when the last one is gone.
+- After a login, `needs_rehash(account.password_hash, iterations=…)` says that a hash is an old one;
+  the password is at hand, so write a new one with `change_password(..., confirmed_address=None)`.
+
+**What proves an address is the address.** `create(..., confirmed_address=…)` takes the one a code
+you have just checked was mailed to, and refuses an account for any other. An administrator who types
+somebody else's address passes `None`. The invitation mail carries a link or a code, and the page
+behind it calls:
+
+```python
+await store.change_password(
+    link.account_id, hash_password(new_password), link.password_hash,
+    confirmed_address=link.address,      # where THIS link was mailed, read from the link
+)
+```
+
+Put the address in what you sign, or in the row of the code, when you mail it. Do not read it back
+from the account: an administrator may have written another one since, and the link says nothing about
+that one. `False` means nothing changed: the account is off, its password or its address is another
+one by now, or its address has a proven account. Mail to `account.email` as it is stored, never to
+the text somebody typed.
+
+**A code that leaves through a server a company runs does not confirm an address.** The company can
+read it, so it could "prove" the address of anybody. Mail the invitation and the sign-up code through
+the deployment's own server; what goes out through a company's own is never a `confirmed_address`.
+
+**A code opens one door.** Give each flow that sends one-time codes a view of its own, and each
+company its own view of a flow whose mail leaves through that company's server:
+
+```python
+sign_up = CodeService(ScopedCodeStore(kv, door="sign-up", tenant_id=None))     # may confirm
+notices = CodeService(ScopedCodeStore(kv, door="notices", tenant_id=company_id))   # never does
+```
+
+How long a code lives and how many times it may be tried are your code service's to set; the store
+keeps the counters apart as well.
+
+**Companies.** `get`, `list_accounts` and `delete` take the company and find nothing outside it, and
+a blank one finds nothing at all. `ANY_TENANT` is every company, written out: for the deployment's
+own administrator, or for an id that came out of a token you signed.
+
+**Your fields and roles.** Subclass `Account` for fields of your own and pass it as
+`InMemoryAccountStore(account_type=…)`. The library gives no role a meaning: `has_role(account,
+{"KEEPER"})` takes the set.
+
+## 9. Logging
 
 The library emits `key=value` lines: an input rejected, a crisis pattern matched (locale
 only, never the text), a limit of `recovery` reached or a record of it that cannot be read, what was
 done with an invite, a store of used OAuth states or a function that returns a key
-that failed, a gateway refused, a gateway guard built closed or open. It logs no keys, codes,
-secrets, tokens, signatures or plaintext, and nothing a request carried.
+that failed, a gateway refused, a gateway guard built closed or open, a password
+hash that cannot be checked. It logs no keys, codes, passwords, secrets, tokens, signatures or
+plaintext, and nothing a request carried.
 Configure level per package: `logging.getLogger("cogno_aegis").setLevel("INFO")`.
 See [../LOGGING.md](../LOGGING.md).
 
-## 9. What aegis does NOT do (host / other libs)
+## 10. What aegis does NOT do (host / other libs)
 
 - **RBAC / permissions**, **durable stores**, **budget/cost guards**, **HTTP routes** —
   the host's: aegis gives the protocols and the checks they are built from.

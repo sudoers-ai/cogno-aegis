@@ -23,6 +23,8 @@ The groups:
 * **asgi** — guards in front of a route: for whoever holds a key, or for the one gateway
   that holds a shared secret. Import it from ``cogno_aegis.asgi``; the second is also a
   FastAPI dependency, with the ``fastapi`` extra.
+* **accounts** — login accounts (passwords, addresses nobody has proven yet, a store
+  protocol, one-time codes kept apart by door). Import it from ``cogno_aegis.accounts``.
 
 The first three are adapted from the parent cogno's ``core/{crypto,auth,input_guard}.py``.
 Durable stores, RBAC tables and budget guards stay with the host.
@@ -39,6 +41,7 @@ except PackageNotFoundError:  # source tree without an installed dist (e.g. vend
 
 from cogno_aegis.crypto import ENC_PREFIX, Cipher, derive_key
 from cogno_aegis.errors import (
+    AccountConflictError,
     AegisError,
     CryptoUnavailableError,
     DecryptionError,
@@ -80,6 +83,7 @@ __all__ = [
     "AegisError",
     "CryptoUnavailableError",
     "DecryptionError",
+    "AccountConflictError",
     "MissingExtraError",
     "OAuthExchangeError",
 ]

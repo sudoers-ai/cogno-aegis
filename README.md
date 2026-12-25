@@ -2,7 +2,8 @@
 
 **Pure security primitives for the Cogno stack** — authenticated encryption at
 rest, constant-time HMAC/secret verification, a neutral input-size + crisis
-screen, and the flows that let somebody in without the usual key.
+screen, OAuth grants, guards in front of a route, login accounts, and the flows
+that let somebody in without the usual key.
 Infra-agnostic, host-injected, **fail-loud**, deps-minimal.
 
 > _aegis_ (αἰγίς) — the shield. The pure, reusable security core extracted from the
@@ -34,6 +35,7 @@ pip install cogno-aegis            # hmac + input-guard + recovery (stdlib only,
 pip install "cogno-aegis[crypto]"  # + AES-256-GCM (pulls `cryptography`)
 pip install "cogno-aegis[oauth]"   # + the OAuth code exchange (pulls `httpx`)
 pip install "cogno-aegis[fastapi]" # + the gateway guard as a FastAPI dependency
+pip install "cogno-aegis[bcrypt]"  # + bcrypt password hashes brought from elsewhere
 ```
 
 ## The primitives
@@ -210,13 +212,37 @@ without the secret. With no secret configured it answers the 404 of a path that 
 method and body; only `open_without_secret=True`, the literal, opens it. `make_gateway_guard` is the
 same rule as a FastAPI dependency of one route.
 
+### 7. `accounts` — login accounts, and who proved the address
+
+```python
+from cogno_aegis.accounts import ANY_TENANT, InMemoryAccountStore, ScopedCodeStore, has_role
+
+store = InMemoryAccountStore()                       # or your own AccountStore
+
+# somebody signs up and types the code mailed to them: `mailed_to` is where that code went
+await store.create(email=e, password=p, tenant_id=t, role="OWNER", confirmed_address=mailed_to)
+# an administrator invites a person: nobody has shown the mailbox is theirs
+await store.create(email=e, password=random, tenant_id=t, role="EDITOR", confirmed_address=None)
+
+account = await store.authenticate(e, p)             # None, at the same cost, whatever the reason
+has_role(account, {"KEEPER"})                        # the roles are yours
+
+codes = ScopedCodeStore(kv, door="sign-up", tenant_id=None)   # one door's codes, for your OTP service
+```
+
+An invited account cannot log in, is found by no address lookup, and does not hold the address: the
+owner of the mailbox can still sign up. It becomes an account like the others when a password is set
+through what was mailed to that address (`change_password(..., confirmed_address=mailed_to)`): the
+proof is the address itself, so a link mailed to one never proves another. A code opens only the
+door, and the company, it was sent for.
+
 ## Design
 
 | Principle | How |
 |---|---|
 | Infra-agnostic | no env reading, no globals; host injects keys/secrets/limits |
 | Fail-loud | raises on missing backend / bad key / tamper — never fails open |
-| Deps-minimal | stdlib-only core; `cryptography` is an optional `[crypto]` extra |
+| Deps-minimal | every module imports with the stdlib alone; each package it can use is an extra |
 | Core signals, host decides | `GuardResult` verdict, not rendered text |
 | Constant-time | every secret comparison via `hmac.compare_digest` |
 

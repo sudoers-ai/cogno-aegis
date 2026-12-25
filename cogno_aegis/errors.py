@@ -60,3 +60,16 @@ class OAuthExchangeError(AegisError):
                          + (f" (HTTP {status})" if status is not None else ""))
         self.reason = reason
         self.status = status
+
+
+class AccountConflictError(AegisError, ValueError):
+    """An account could not be written beside the ones there are.
+
+    ``reason`` is one of a closed set: ``address_taken``, ``identity_linked`` (that person already
+    has an account in the company) or ``address_unconfirmed`` (the write would have made proven an
+    address nobody confirmed). Whose address it was is not in it. Still a ``ValueError``.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"account not written: {reason}")
+        self.reason = reason

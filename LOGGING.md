@@ -16,7 +16,8 @@ This library follows the Cogno house rule: **libraries emit, the host configures
 - **WARNING** — a guard tripped (input rejected for length/audio duration, a crisis
   pattern matched, a one-time code asked for after the last try, a gateway refused); or
   a recovery flow met a record or a callback that failed; or the store of used OAuth
-  states failed, or a guard could not read its own key, or was built open on purpose.
+  states failed, or a guard could not read its own key, or was built open on purpose;
+  or a password hash could not be checked.
 - **INFO** — `recovery.invites`: an invite was issued, sent again or cancelled; `asgi`: one
   line when a gateway guard is built closed.
 - **DEBUG** — none.
@@ -37,6 +38,9 @@ signatures, plaintext, or the user input they screen.
   `mismatch` or `closed`); `event=gateway_open` (with `header`; once, when the guard is built).
   INFO `event=gateway_closed` (with `header`; once, when the guard is built). Never what a header
   held, a path or an address.
+- `cogno_aegis.accounts` — WARNING `event=bcrypt_unavailable` (with `reason`: `not_installed`, the
+  `bcrypt` extra is missing, or `switched_off`, the host said it holds no such hash; the login was
+  refused). Never an address, a name, a password or a hash.
 - `cogno_aegis.crypto` / `cogno_aegis.hmac_auth` — nothing.
 - `cogno_aegis.recovery.code_hold` — WARNING `event=code_hold_locked` (with `tenant`),
   `event=code_hold_no_more_codes` (with `tenant` and, in `limit`, whose count refused the code:
@@ -51,6 +55,6 @@ signatures, plaintext, or the user input they screen.
   exception class in `error`).
 - `cogno_aegis.recovery.login_guard` — nothing: its refusal is the caller's to log.
 
-Keys, passphrases, salts, plaintext, ciphertext, signatures, tokens, authorization
-codes and screened user text are **never** logged at any level. Neither are one-time codes, reset
-tokens, invite addresses, passwords, their hashes and marks, e-mail addresses, or who a person is.
+Keys, passwords, their hashes and marks, passphrases, salts, plaintext, ciphertext, signatures,
+tokens, authorization codes, addresses and screened user text are **never** logged at any level.
+Neither are one-time codes, reset tokens, invite addresses, e-mail addresses, or who a person is.

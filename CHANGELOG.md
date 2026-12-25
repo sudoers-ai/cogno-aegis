@@ -47,6 +47,14 @@
   secret the paths are not there (one 404 for every method and body), unless `open_without_secret`
   is the literal `True`. `make_gateway_guard` is the same rule as a FastAPI dependency (new
   `fastapi` extra).
+- `cogno_aegis.accounts`: login accounts. `hash_password` / `verify_password` (PBKDF2, and bcrypt
+  hashes from elsewhere with the new `bcrypt` extra) and `needs_rehash`, `Account`, `checked_login`
+  (the same work for every answer), the `AccountStore` protocol and `InMemoryAccountStore`. An
+  address somebody else typed is not proven until a password is set through what was mailed to it,
+  and the proof is that address (`confirmed_address`): until then the account opens nothing and does
+  not hold the address (`stored_address`, `read_address`). `ScopedCodeStore` keeps the one-time codes
+  of one door, and of one company, apart from every other's.
+- `AccountConflictError` (a closed reason, never the address; also a `ValueError`).
 - `OAuthExchangeError` (a closed reason and the HTTP status, nothing of the request or the
   answer) and `MissingExtraError` (which extra to install; also an `ImportError`).
 
