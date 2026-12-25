@@ -10,6 +10,11 @@ it. A host whose gateway authenticated the request, and wrote those fields itsel
 armed by the literal ``True`` and nothing else. Without them the caller is anonymous, with the
 least role, in the company the resolver was built with.
 
+**The caller and the company have to come from one proof.** An identity carries a role and not the
+company it was given in, so pairing the caller of one credential with the company of another makes
+somebody an administrator where nobody appointed them. A host that reads both from one request
+refuses it when they name different companies, as :class:`ApiKeyTenantResolver` does.
+
 The identity class is the host's: a resolver receives the function that builds one
 (:class:`IdentityFactory`). The stores are protocols; :class:`InMemoryIdentityStore` is for tests
 and development.
@@ -121,18 +126,21 @@ class StaticTenantResolver:
 class ApiKeyTenantResolver:
     """The company an API key belongs to, from ``{key: tenant_id}``. Only the digests are kept.
 
-    An unknown or missing key raises :class:`RequestRefused` (``unknown_key``).
-    ``serve_unknown_keys_as`` names a company that such a request is served as instead. Unsafe:
-    whoever has no key, or a revoked one, is then a caller of that company."""
+    * An unknown or missing key raises :class:`RequestRefused` (``unknown_key``).
+      ``serve_unknown_keys_as`` names a company that such a request is served as instead. Unsafe:
+      whoever has no key, or a revoked one, is then a caller of that company;
+    * a request that names, in ``tenant_field``, another company than the one it would be served as
+      is refused (``company_mismatch``): whoever wrote the field was not speaking of this one."""
 
     def __init__(self, by_key: Mapping[str, str], *, key_field: str = "api_key",
-                 serve_unknown_keys_as: Optional[str] = None) -> None:
+                 tenant_field: str = "tenant_id", serve_unknown_keys_as: Optional[str] = None) -> None:
         for text in (*by_key.keys(), *by_key.values(),
                      *(() if serve_unknown_keys_as is None else (serve_unknown_keys_as,))):
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("neither a key nor a company id can be blank")
         self._by_digest = {self._digest(key): tenant for key, tenant in by_key.items()}
         self._key_field = key_field
+        self._tenant_field = tenant_field
         self._unknown = serve_unknown_keys_as
 
     @staticmethod
@@ -145,6 +153,8 @@ class ApiKeyTenantResolver:
             tenant_id = self._unknown
         if tenant_id is None:
             raise RequestRefused("unknown_key")
+        if _text(request, self._tenant_field) not in ("", tenant_id):
+            raise RequestRefused("company_mismatch")
         return tenant_id
 
 
@@ -213,32 +223,13 @@ class HeaderIdentityResolver:
 
 @runtime_checkable
 class IdentityStore(Protocol):
-    """Who a token belongs to. The role in the row is the one that counts."""
+    """Who a token belongs to. The role in the row is the one that counts.
+
+    The answer does not say of which company. A host that resolves a caller with it keeps the company
+    of the token beside it, and refuses a request whose company came from anywhere else and is
+    another one."""
 
     async def get_by_token(self, token: str) -> Optional[Any]: ...
-
-
-class TokenIdentityResolver:
-    """The caller a token belongs to, from an :class:`IdentityStore`: the role comes from the store
-    and never from the request. A missing, unreadable or unknown token is an anonymous caller with
-    the least role. A store that fails is not an answer: its error goes through."""
-
-    def __init__(self, store: IdentityStore, *, identity: IdentityFactory, roles: RoleSet,
-                 default_label: str, token_field: str = "token") -> None:
-        self._store = store
-        self._identity = identity
-        self._roles = roles
-        self._default_label = default_label
-        self._token_field = token_field
-
-    async def resolve(self, request: Request) -> Any:
-        token = request.get(self._token_field)
-        found = (await self._store.get_by_token(token)
-                 if isinstance(token, str) and token.strip() else None)
-        if found is None:
-            return self._identity(label=self._default_label, role=self._roles.least, email="",
-                                  user_id="", allowed_personas=(), extra={}, server_marked=False)
-        return replace(found, role=self._roles.coerce(found.role))
 
 
 # ── the people of a company ──────────────────────────────────────────────────────────

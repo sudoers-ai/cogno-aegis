@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 
 import pytest
 
+import cogno_aegis.principals as principals
+import cogno_aegis.principals.resolvers as resolvers
 from cogno_aegis.principals import (
     ApiKeyTenantResolver,
     HeaderIdentityResolver,
@@ -20,7 +22,6 @@ from cogno_aegis.principals import (
     ServerMark,
     StaticTenantResolver,
     TenantResolver,
-    TokenIdentityResolver,
     in_reserved_ids,
     patch_refusal,
 )
@@ -228,46 +229,31 @@ async def test_an_unknown_key_is_served_only_by_the_named_option():
         ApiKeyTenantResolver({"key-a": "acorn"}, serve_unknown_keys_as=" ")
 
 
-# ── the caller, from a token ─────────────────────────────────────────────────────────
-def by_token(store, **options):
-    return TokenIdentityResolver(store, identity=Caller, roles=ROLES, default_label="Guest", **options)
+async def test_a_key_of_one_company_and_a_claim_of_another_are_refused():
+    keys = ApiKeyTenantResolver({"key-a": "acorn", "key-b": "birch"})
+    for key, own, others in (("key-a", "acorn", ("birch", "Acorn", "acorn ", " ", "acorn-2", "acor")),
+                             ("key-b", "birch", ("acorn",))):
+        assert await keys.resolve({"api_key": key, "tenant_id": own}) == own
+        assert await keys.resolve({"api_key": key, "tenant_id": ""}) == own
+        for other in others:
+            with pytest.raises(RequestRefused) as refused:
+                await keys.resolve({"api_key": key, "tenant_id": other})
+            assert refused.value.reason == "company_mismatch" and str(refused.value) == "request refused: company_mismatch"
+    with pytest.raises(RequestRefused):
+        await keys.resolve({"api_key": "key-a", "tenant_id": 7})
+    named = ApiKeyTenantResolver({"key-a": "acorn"}, tenant_field="firm", serve_unknown_keys_as="acorn")
+    assert await named.resolve({"api_key": "key-a", "tenant_id": "birch"}) == "acorn"
+    for key in ("key-a", "key-z"):
+        with pytest.raises(RequestRefused):
+            await named.resolve({"api_key": key, "firm": "birch"})
 
 
-async def test_the_role_comes_from_the_store_and_never_from_the_request():
-    store = InMemoryIdentityStore({"tok-1": Caller("Nara", " clerk ", user_id="u-9"),
-                                   "tok-2": Caller("Odd", "CHIEF", user_id="u-8")})
-    who = await by_token(store).resolve({"token": "tok-1", "identity_role": "OWNER"})
-    assert (who.user_id, who.role) == ("u-9", "CLERK")
-    assert (await by_token(store).resolve({"token": "tok-2"})).role == "VISITOR"
-    assert (await by_token(store, token_field="t").resolve({"t": "tok-1"})).user_id == "u-9"
-
-
-@pytest.mark.parametrize("token", [None, "", "  ", "tok-x", 5, ["tok-1"]], ids=repr)
-async def test_a_token_that_opens_nothing_is_a_stranger(token):
-    store = InMemoryIdentityStore({"tok-1": Caller("Nara", "OWNER", user_id="u-9")})
-    assert await by_token(store).resolve({"token": token}) == Caller("Guest", "VISITOR")
-
-
-async def test_a_store_is_never_asked_for_nobody():
-    asked = []
-
-    class Eager:
-        async def get_by_token(self, token):
-            asked.append(token)
-            return Caller("Nara", "OWNER", user_id="u-9")
-
-    for token in (None, "", "  ", 5):
-        assert (await by_token(Eager()).resolve({"token": token})).role == "VISITOR"
-    assert asked == []
-
-
-async def test_a_store_that_fails_is_not_a_stranger():
-    class Broken:
-        async def get_by_token(self, token):
-            raise RuntimeError("down")
-
-    with pytest.raises(RuntimeError):
-        await by_token(Broken()).resolve({"token": "tok-1"})
+def test_no_resolver_makes_a_caller_of_a_token_alone():
+    """A caller carries no company, so one read from a token could be paired with any."""
+    known = {"ApiKeyTenantResolver", "HeaderIdentityResolver", "IdentityResolver", "StaticTenantResolver",
+             "TenantResolver"}
+    for module in (principals, resolvers):
+        assert {name for name in vars(module) if name.endswith("Resolver")} == known
 
 
 # ── the people of a company ──────────────────────────────────────────────────────────

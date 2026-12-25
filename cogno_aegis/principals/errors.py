@@ -74,7 +74,7 @@ class CallRefused(AegisError, LookupError):
 
 class RequestRefused(AegisError, ValueError):
     """A request could not be turned into a caller or a company. ``reason``: ``unreadable_field``,
-    ``unknown_key`` or ``reserved_id``."""
+    ``unknown_key``, ``company_mismatch`` or ``reserved_id``."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(f"request refused: {reason}")

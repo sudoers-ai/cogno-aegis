@@ -62,7 +62,6 @@ from cogno_aegis.principals.resolvers import (
     ServerMark,
     StaticTenantResolver,
     TenantResolver,
-    TokenIdentityResolver,
     in_reserved_ids,
     patch_refusal,
 )
@@ -84,7 +83,6 @@ __all__ = [
     "ServerMark",
     "StaticTenantResolver",
     "TenantResolver",
-    "TokenIdentityResolver",
     "in_reserved_ids",
     "patch_refusal",
     # tokens and logins
