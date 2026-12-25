@@ -5,8 +5,10 @@ rest, constant-time HMAC/secret verification, and a neutral input-size + crisis
 screen. Infra-agnostic, host-injected, **fail-loud**, deps-minimal.
 
 > _aegis_ (αἰγίς) — the shield. The pure, reusable security core extracted from the
-> parent Cogno SaaS (`core/{crypto,auth,input_guard}.py`). RBAC, credential
-> storage and budget guards (CoreDB-coupled) are intentionally **out of this slice**.
+> parent Cogno SaaS (`core/{crypto,auth,input_guard}.py`). Logins, roles and budgets stay
+> **with the host**. What `cogno_aegis.recovery` keeps, in the store the host gives it, ends by
+> itself: digests, counts, and an open hold, which has in it the e-mail address its code goes to
+> and the name of the person.
 
 ## Why
 

@@ -630,6 +630,19 @@ async def test_an_answer_that_comes_after_the_end_opens_nothing(world):
     assert world.codes.asked == [] and world.given == [] and len(world.codes.mails) == 1
 
 
+async def test_only_the_open_hold_keeps_the_address_and_the_name():
+    """What else is kept, for as long as a count lasts, is digests and numbers."""
+    world = World()
+    await world.start(name="Ana Prado")
+    await world.say("resend")
+    await world.say("000000")
+    kept = {k: v for k, (v, _) in world.kv._r._kept.items() if "|code:" not in k}   # the service's
+    assert [k for k, v in kept.items() if "ana" in (k + v).lower()] == ["t:acme:v1"]
+    assert len(kept) == 5 and world.kv._r.ttl("t:acme:v1") == TTL
+    await world.say(world.code)
+    assert "t:acme:v1" not in world.kv._r.keys()
+
+
 async def test_a_person_with_no_hold_is_no_news(world, caplog):
     assert await world.holds.get("acme", "v1") is None and caplog.text == ""
 
