@@ -44,18 +44,16 @@ class RoleSet:
     * ``admin`` — the one role that administers;
     * ``aliases`` — ``{role: role}``: the first is read as the second in content keyed by role, and
       a role read as ``admin`` has oversight;
-    * ``unknown_is_staff`` — ``True`` makes :meth:`is_staff` answer yes for a non-blank name that is
-      not in the set. Unsafe: a misspelt or invented role is then somebody who works here.
-    * ``fold_unicode_case`` — see :func:`fold_role`. Unsafe.
+    * ``fold_unicode_case`` — see :func:`fold_role`. Unsafe, and armed by the literal ``True`` alone.
 
-    The two switches are armed by the literal ``True`` and by nothing else.
+    A name that is not in the set is never somebody who works here (:meth:`is_staff`), and no option
+    says otherwise. Where that is the lenient side, ask :meth:`is_declared_least`.
     """
 
     names: Tuple[str, ...]
     least: str
     admin: str
     aliases: Mapping[str, str] = field(default_factory=dict)
-    unknown_is_staff: bool = False
     fold_unicode_case: bool = False
 
     def __post_init__(self) -> None:
@@ -111,10 +109,20 @@ class RoleSet:
         return frozenset({self.admin} | {a for a, to in self.aliases.items() if to == self.admin})
 
     def is_least(self, role: Optional[str]) -> bool:
-        """Is this the least privileged role? So is whatever cannot be read, and, unless
-        ``unknown_is_staff``, a name that is not in the set."""
-        read = self.normalize if self.unknown_is_staff is True else self.coerce
-        return read(role) == self.least
+        """Is this the least privileged role? So is whatever cannot be read, and a name that is not
+        in the set."""
+        return self.coerce(role) == self.least
+
+    def is_declared_least(self, role: Optional[str]) -> bool:
+        """Is this the least role by its own name, or no role at all (missing or blank)? A name that
+        is not in the set, or that nobody can read, answers NO here.
+
+        For the question where being the least OPENS something, or lifts a protection: a visitor may
+        be moved, renamed or replaced where a colleague may not, and an unknown name could be either.
+        To ask what somebody may do, use :meth:`is_least`."""
+        if role is None or (isinstance(role, str) and not role.strip()):
+            return True
+        return fold_role(role, fold_unicode_case=self.fold_unicode_case) == self.least
 
     def is_staff(self, role: Optional[str]) -> bool:
         """The complement of :meth:`is_least`, so nobody has to spell the negation."""

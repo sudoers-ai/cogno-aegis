@@ -1,5 +1,6 @@
 """Role names: every doubt is the least privileged role, and nothing raises one."""
 
+from dataclasses import fields
 from types import SimpleNamespace
 
 import pytest
@@ -37,13 +38,28 @@ def test_a_name_that_is_not_in_the_set_is_not_staff(role):
     assert not ROLES.is_admin(role) and not ROLES.has_oversight(role)
 
 
-def test_an_unknown_name_is_staff_only_by_the_named_option():
-    loose = RoleSet(names=NAMES, least="VISITOR", admin="OWNER", unknown_is_staff=True)
-    assert loose.is_staff("CHIEF") and not loose.is_staff(" ") and not loose.is_staff(None)
-    assert loose.coerce("CHIEF") == "VISITOR"
-    for almost in (1, "true", "True", None, [1]):
-        assert not RoleSet(names=NAMES, least="VISITOR", admin="OWNER",
-                           unknown_is_staff=almost).is_staff("CHIEF")
+def test_no_option_makes_an_unknown_name_staff():
+    assert [f.name for f in fields(RoleSet)] == ["names", "least", "admin", "aliases", "fold_unicode_case"]
+    folding = RoleSet(names=NAMES, least="VISITOR", admin="OWNER", fold_unicode_case=True)
+    for name in ("CHIEF", "OWNERS", "\u0131ntern"):
+        assert not folding.is_staff(name) and folding.is_least(name)
+
+
+@pytest.mark.parametrize("role, answer", [
+    ("VISITOR", True), (" visitor\n", True), (None, True), ("", True), ("  \t", True),
+    ("CLERK", False), ("manager", False), ("OWNER", False),
+    ("CHIEF", False), ("VISITORS", False), ("VISITOR!", False), ("v\u0131s\u0131tor", False),
+    (0, False), (7, False), (False, False), (b"VISITOR", False), (["VISITOR"], False), ([], False)], ids=ascii)
+def test_the_least_by_its_own_name_is_not_whoever_nobody_knows(role, answer):
+    assert ROLES.is_declared_least(role) is answer
+    if answer:
+        assert ROLES.is_least(role)
+
+
+@given(st.text(max_size=12))
+def test_whoever_is_declared_least_is_least_and_no_one_else_is(text):
+    assert ROLES.is_declared_least(text) is (text.strip().lower() in ("", "visitor"))
+    assert not ROLES.is_declared_least(text) or not ROLES.is_staff(text)
 
 
 # U+0131 upper-cases to a plain I, U+017F to a plain S.
