@@ -4,6 +4,7 @@ No network: the exchange runs over an ``httpx`` mock transport."""
 
 import asyncio
 import builtins
+import hashlib
 import hmac
 import logging
 import math
@@ -177,9 +178,10 @@ async def _read(state, secret=SECRET, **kw):
 
 
 def _forged(payload, *, secret=SECRET, browser=MINE):
-    """What only somebody with the secret could write, to reach what is read after the signature."""
+    """What only somebody with the secret could write, to reach what is read after the signature. It is
+    signed with the standard library: :func:`hmac_sign` refuses the blank secrets a forger would try."""
     signed = f"cogno-aegis:oauth-state:{payload}:{browser}".encode()
-    return f"{payload}:{hmac_sign(secret, signed, prefix='')}"
+    return f"{payload}:{hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()}"
 
 
 async def test_a_signed_state_reads_back():
@@ -206,8 +208,8 @@ async def test_a_state_minted_in_one_browser_is_refused_in_another():
     assert MINE not in state
 
 
-@pytest.mark.parametrize("browser", [None, "", "short", " " * 16, 7], ids=str.split(
-    "none empty short blank number"))
+@pytest.mark.parametrize("browser", [None, "", "short", " " * 16, "\u200b" * 16, "\0" * 16, 7],
+                         ids=str.split("none empty short blank zero-width nul number"))
 async def test_a_browser_that_holds_no_secret_is_no_browser_even_if_it_was_signed(browser):
     state = _forged("google:north:1750000000:serial", browser=browser)
     assert await _read(state, browser=browser) is None
@@ -350,11 +352,12 @@ async def test_a_browser_value_cannot_be_read_as_part_of_the_state():
     assert await _read(state, browser=mine) == ("google", "north")
 
 
-@pytest.mark.parametrize("secret", ["", "   ", b"", None, 0])
+@pytest.mark.parametrize("secret", ["", "   ", b"", None, 0, "\u200b", b"\0\0"], ids=str.split(
+    "empty spaces bytes none zero zero-width nul"))
 async def test_a_blank_secret_signs_and_verifies_nothing(secret):
     with pytest.raises(ValueError):
         _mint(secret=secret)
-    for key in ("", "   "):                                  # what an attacker would try
+    for key in ("", "   ", "\u200b"):                        # what an attacker would try
         assert await _read(_forged("google:north:1750000000:serial", secret=key), secret) is None
 
 

@@ -97,13 +97,26 @@ def test_opened_on_purpose_it_says_so(_client, caplog):
     assert line.getMessage().startswith(f"event=gateway_open header={HEADER} ")
 
 
-@pytest.mark.parametrize("secret", [SECRET, "   ", b"   "], ids=["set", "blank", "blank-bytes"])
-def test_a_configured_secret_is_never_disarmed(_client, secret):
-    client = _client(secret, open_without_secret=True)
-    assert client.post("/turn").status_code == 401
-    for blank in (b" ", b"  ", b"   "):
-        assert client.post("/turn", headers={HEADER: blank}).status_code == 401
+@pytest.mark.parametrize("secret", [SECRET, "   ", b"   ", "\t\n", "\u00a0", "\u200b", "\0", b"\0\0"],
+                         ids=str.split("set blank blank-bytes tab no-break zero-width nul nul-bytes"))
+@pytest.mark.parametrize("switch", [True, False], ids=["open", "closed"])
+def test_a_configured_secret_is_never_disarmed(_client, secret, switch, caplog):
+    """A secret of nothing but blanks was meant to be one. Read as "no secret" it would open the route
+    to everybody, with the switch on; so it is kept, matches nothing, and the log says so."""
+    with caplog.at_level(logging.DEBUG):
+        client = _client(secret, open_without_secret=switch)
+        assert client.post("/turn").status_code == 401
+        for blank in (b" ", b"  ", b"   ", b"\xa0", b"\xe2\x80\x8b"):
+            assert client.post("/turn", headers={HEADER: blank}).status_code == 401
     assert client.ran == []
+    built = [line for line in _lines(caplog) if "event=gateway_denied" not in line]
+    if secret == SECRET:
+        assert built == []
+    else:
+        [line] = built
+        assert line.startswith(f"event=gateway_blank_secret header={HEADER} — ")
+        assert not any(char.isdigit() for char in line)      # nor how long it was
+        assert {r.levelno for r in caplog.records if r.name == "cogno_aegis.asgi"} == {logging.WARNING}
 
 
 def test_the_secret_is_compared_in_constant_time(_client, monkeypatch):

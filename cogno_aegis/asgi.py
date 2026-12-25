@@ -50,7 +50,7 @@ from typing import (
 )
 
 from cogno_aegis.errors import MissingExtraError
-from cogno_aegis.hmac_auth import compare_secret
+from cogno_aegis.hmac_auth import compare_secret, is_blank_secret
 
 logger = logging.getLogger(__name__)
 
@@ -279,8 +279,8 @@ def is_internal_request(scope: Any) -> bool:
 
 def has_bearer_key(scope: Any, key: Secret) -> bool:
     """Does the request carry ``key`` as its bearer token? Compared in constant time. A blank key
-    is no key: nothing matches it."""
-    if not isinstance(key, (str, bytes)) or not key.strip():
+    (:func:`cogno_aegis.is_blank_secret`) is no key: nothing matches it."""
+    if not isinstance(key, (str, bytes)) or is_blank_secret(key):
         return False
     expected = key.strip()
     try:
@@ -309,7 +309,11 @@ class InternalOnlyMiddleware(_PathGuard):
     ``local_without_key`` also lets in, with no key, a request that looks local
     (:func:`is_internal_request`). **It is unsafe wherever a reverse proxy or a tunnel on this
     machine reaches the application**, because the request of a stranger can look local there. Only
-    the literal ``True`` turns it on."""
+    the literal ``True`` turns it on.
+
+    What was configured is said once, as a warning, when the guard is built: that nobody holds the key,
+    because it is missing or blank, and that the door with no key is open. A function that returns the
+    key is not asked then, so nothing is said about it."""
 
     def __init__(self, app: Any, *, paths: Iterable[str], key: KeySource = None,
                  local_without_key: bool = False) -> None:
@@ -318,6 +322,12 @@ class InternalOnlyMiddleware(_PathGuard):
             raise TypeError("key must be a string, a function that returns one, or None")
         self._key = key
         self._local = local_without_key is True
+        if self._local:
+            logger.warning("event=internal_open_to_local — built with local_without_key: a request that "
+                           "looks local gets in with no key, and behind a proxy or a tunnel all of them may")
+        if not callable(key) and is_blank_secret(key):
+            logger.warning("event=internal_no_key reason=%s — nobody holds this key, so it lets nobody in",
+                           "blank" if key else "missing")
 
     def _refusal(self, scope: Any) -> Optional[_Answer]:
         if self._local and is_internal_request(scope):
@@ -381,6 +391,10 @@ class _Gateway:
         elif self.secret is None:
             logger.info("event=gateway_closed header=%s — no secret was given: the route answers 404",
                         header)
+        elif is_blank_secret(self.secret):
+            # Not turned into "no secret": the switch would then open the route to everybody.
+            logger.warning("event=gateway_blank_secret header=%s — the secret given is only blanks: "
+                           "nothing matches it, and every request is refused", header)
 
     def refusal(self, presented: Optional[str]) -> Optional[int]:
         """``None`` for a request to let in, else the status that refuses it."""
@@ -389,7 +403,7 @@ class _Gateway:
         if self.secret is None:
             logger.warning("event=gateway_denied header=%s reason=closed", self.header)
             return 404
-        if presented and self.secret.strip() and _same(presented, self.secret):
+        if presented and _same(presented, self.secret):
             return None
         logger.warning("event=gateway_denied header=%s reason=%s", self.header,
                        "mismatch" if presented else "missing")
@@ -403,6 +417,8 @@ class GatewayOnlyMiddleware(_PathGuard):
     * ``secret`` set: the header must equal it (constant time), else 401 with ``detail`` and the
       header's name in ``WWW-Authenticate``. ``open_without_secret`` is ignored: a secret that is
       configured is never disarmed by a switch.
+    * ``secret`` set, and nothing but blanks (:func:`cogno_aegis.is_blank_secret`): 401 to everybody.
+      It was meant to be a secret, so ``open_without_secret`` does not open it either.
     * ``secret`` missing (``None`` or empty): the 404 of a path that is not there.
     * ``secret`` missing and ``open_without_secret`` the literal ``True``: everybody gets in, and
       so does whatever identity they claim. It is for a development machine, and it warns when it
@@ -412,9 +428,9 @@ class GatewayOnlyMiddleware(_PathGuard):
     method and whatever was sent, so a closed route does not show that it exists.
 
     ``header`` is required, so that two deployments do not share a name nobody chose; ``paths`` are
-    those of :class:`InternalOnlyMiddleware`. A closed or an open guard is logged once, when it is
-    built; each refusal is logged with a closed reason (``missing``, ``mismatch``, ``closed``) and
-    the header's name, never what it held."""
+    those of :class:`InternalOnlyMiddleware`. A guard that is closed, open or has a blank secret says so
+    once, when it is built; each refusal is logged with a closed reason (``missing``, ``mismatch``,
+    ``closed``) and the header's name, never what it held."""
 
     def __init__(self, app: Any, *, paths: Iterable[str], secret: Secret, header: str,
                  open_without_secret: bool = False, detail: str = "Unauthorized") -> None:

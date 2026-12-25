@@ -62,6 +62,17 @@ def verify_webhook(headers, body, *, secret, api_key):
     return not is_production
 ```
 
+**What a caller must not assume: that an empty secret means "no check".** A blank secret verifies
+nothing, whatever the signature, and matches nothing, another blank one included; `hmac_sign` raises
+`ValueError` for it, and so may code of yours that signs with a variable nobody set. If a deployment
+has no secret on purpose, decide that before you ask, as the last line of the example does. An
+environment variable that holds only spaces is not that case: `if secret` is true for it, and the
+delivery is then refused. `is_blank_secret(value)` says it at start-up, where it is easier to notice.
+
+Blank is empty, or nothing but whitespace (as `str.isspace` has it), characters that only format text
+(the zero-width space, a byte order mark, the soft hyphen) and NULs, in any mixture. `None` is blank to
+`is_blank_secret`, and to the other three an `AttributeError`, as any other thing that is not a string.
+
 > cogno-gateway already implements this per channel; aegis is the shared
 > cryptographic floor those verifiers can sit on (de-dup at your discretion).
 
@@ -370,6 +381,9 @@ app.add_middleware(
 - If other middleware writes a header on every answer, add the guard before it, so that it runs
   inside it and its 404 carries the same headers as any other.
 - `has_bearer_key(scope, key)` is the check on its own.
+- What is configured is logged as a warning when the guard is built: `internal_no_key` when the key is
+  missing or blank and so nobody gets in with it, `internal_open_to_local` when `local_without_key` is
+  on. A function that returns the key is asked at each request, so look at what it reads yourself.
 
 **Behind a reverse proxy or a tunnel** every request comes from this machine, and nothing in it has to
 say otherwise: a proxy adds `X-Forwarded-For` and passes on the visitor's `Host` only if it is
@@ -404,13 +418,15 @@ app.add_middleware(
 | secret | `open_without_secret` | answer |
 |---|---|---|
 | set | (ignored) | 401 unless the header carries it |
-| missing | anything but `True` | 404, and the route runs nothing |
+| only blanks | (ignored) | 401 to everybody, and a warning when the guard is built |
+| missing (`None` or empty) | anything but `True` | 404, and the route runs nothing |
 | missing | `True` | open: whoever reaches it is believed |
 
-The table is the state at the time the guard is built, and one log line says when it is closed or
-open. The answer comes before the router: the same for every method and whatever was sent, so a closed
-route is a path that is not there. An OpenAPI schema would still name it: declare the route with
-`include_in_schema=False`.
+The table is the state at the time the guard is built, and one log line says when it is closed, open
+or given a blank secret. Do not turn a blank secret into `None` before you pass it: with the switch
+on, that opens the route to everybody. The answer comes before the router: the same for every method
+and whatever was sent, so a closed route is a path that is not there. An OpenAPI schema would still
+name it: declare the route with `include_in_schema=False`.
 
 `make_gateway_guard(secret, header=…)` (extra: `fastapi`) is the same table as a dependency of one
 route, `dependencies=[Depends(guard)]`. A dependency runs after the router and after the body is
@@ -488,11 +504,10 @@ own administrator, or for an id that came out of a token you signed.
 The library emits `key=value` lines: an input rejected, a crisis pattern matched (locale
 only, never the text), a limit of `recovery` reached or a record of it that cannot be read, what was
 done with an invite, a store of used OAuth states or a function that returns a key
-that failed, a gateway refused, a gateway guard built closed or open, a password
-hash that cannot be checked. It logs no keys, codes, passwords, secrets, tokens, signatures or
-plaintext, and nothing a request carried.
-Configure level per package: `logging.getLogger("cogno_aegis").setLevel("INFO")`.
-See [../LOGGING.md](../LOGGING.md).
+that failed, a gateway refused, a guard built closed, open or with a key that nobody holds, a
+password hash that cannot be checked. It logs no keys, codes, passwords, secrets, tokens,
+signatures or plaintext, and nothing a request carried. Configure level per package:
+`logging.getLogger("cogno_aegis").setLevel("INFO")`. See [../LOGGING.md](../LOGGING.md).
 
 ## 10. What aegis does NOT do (host / other libs)
 

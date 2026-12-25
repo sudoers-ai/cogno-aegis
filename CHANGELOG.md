@@ -60,6 +60,18 @@
 - `AccountConflictError` (a closed reason, never the address; also a `ValueError`).
 - `OAuthExchangeError` (a closed reason and the HTTP status, nothing of the request or the
   answer) and `MissingExtraError` (which extra to install; also an `ImportError`).
+- `is_blank_secret`: is this no secret at all? Absent, empty, or nothing but whitespace, zero-width
+  characters and NULs. The route guards warn when they are built with one, and
+  `InternalOnlyMiddleware` also when `local_without_key` is on.
+
+### Changed
+
+- **A blank secret signs nothing, verifies nothing and matches nothing.** `hmac_verify` used to accept a
+  signature made with the empty key, which anybody can make, when the secret it was given was empty (or
+  NULs, which HMAC reads as the same key), and one made with the same blanks when it was only spaces;
+  `compare_secret("", "")` was `True`. Both now answer `False`, and `hmac_sign` raises `ValueError`. What
+  a caller must not assume: an application that relied on an empty secret meaning "no check" now gets a
+  refusal, and has to make that decision itself, before it asks. Every other secret behaves as before.
 
 ## 0.1.1 — 2026-11-11
 

@@ -16,8 +16,8 @@ This library follows the Cogno house rule: **libraries emit, the host configures
 - **WARNING** — a guard tripped (input rejected for length/audio duration, a crisis
   pattern matched, a one-time code asked for after the last try, a gateway refused); or
   a recovery flow met a record or a callback that failed; or the store of used OAuth
-  states failed, or a guard could not read its own key, or was built open on purpose;
-  or a password hash could not be checked.
+  states failed, or a guard could not read its own key, or was built with a key that
+  nobody holds or open on purpose; or a password hash could not be checked.
 - **INFO** — `recovery.invites`: an invite was issued, sent again or cancelled; `asgi`: one
   line when a gateway guard is built closed.
 - **DEBUG** — none.
@@ -34,10 +34,12 @@ signatures, plaintext, or the user input they screen.
   or what a browser holds.
 - `cogno_aegis.asgi` — WARNING `event=internal_key_unreadable` (with `error`, the class of the
   failure: the function that returns the key raised, and the request was refused);
+  `event=internal_no_key` (with `reason`: `missing` or `blank`; once, when the guard is built);
+  `event=internal_open_to_local` (once, when the guard is built with `local_without_key`);
   `event=gateway_denied` (with `header`, the name the host gave it, and `reason`: `missing`,
-  `mismatch` or `closed`); `event=gateway_open` (with `header`; once, when the guard is built).
-  INFO `event=gateway_closed` (with `header`; once, when the guard is built). Never what a header
-  held, a path or an address.
+  `mismatch` or `closed`); `event=gateway_open` and `event=gateway_blank_secret` (with `header`;
+  once, when the guard is built). INFO `event=gateway_closed` (with `header`; once, when the guard
+  is built). Never what a header held, a path or an address, nor a key or how long it is.
 - `cogno_aegis.accounts` — WARNING `event=bcrypt_unavailable` (with `reason`: `not_installed`, the
   `bcrypt` extra is missing, or `switched_off`, the host said it holds no such hash; the login was
   refused). Never an address, a name, a password or a hash.

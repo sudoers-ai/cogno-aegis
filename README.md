@@ -68,6 +68,11 @@ hmac_verify(secret, request_body, header_sig)    # constant-time bool
 compare_secret(header_api_key, expected_key)     # constant-time, bytes-safe
 ```
 
+**A blank secret is no secret**: `hmac_sign` raises `ValueError` for one, `hmac_verify` and
+`compare_secret` answer `False`, even to a signature made with that same blank and to two that are
+equal. An empty one is blank, and so is one of nothing but whitespace, zero-width characters or NULs
+(`is_blank_secret`). What a caller must not assume: that an empty secret means "no check".
+
 These are the primitives the per-channel webhook verifiers (cogno-gateway) build
 on — aegis owns the cryptography, the edge libs keep their channel glue.
 
@@ -199,7 +204,8 @@ app.add_middleware(InternalOnlyMiddleware, paths=added_paths(app, before), key=r
 The guarded paths answer whoever sends `Authorization: Bearer <key>`; everybody else reads the 404 of
 a path that is not there, however the path was written. A caller on the same machine needs the key
 too: behind a reverse proxy or a tunnel every visitor looks local. `local_without_key=True` opens a
-door with no key to what looks local, for a machine where nothing relays requests.
+door with no key to what looks local, for a machine where nothing relays requests. A path with a `..`,
+a backslash or a NUL in it is refused whatever it is for.
 
 ```python
 from cogno_aegis.asgi import GatewayOnlyMiddleware

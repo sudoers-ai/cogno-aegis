@@ -50,7 +50,7 @@ from typing import (
 )
 
 from cogno_aegis.errors import MissingExtraError, OAuthExchangeError
-from cogno_aegis.hmac_auth import hmac_sign, hmac_verify
+from cogno_aegis.hmac_auth import hmac_sign, hmac_verify, is_blank_secret
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +231,7 @@ class InMemoryUsedStates:
 
 
 def _browser_value(value: Any) -> bool:
-    return (isinstance(value, str) and not _blank(value)
+    return (isinstance(value, str) and not is_blank_secret(value)
             and _MIN_BROWSER_CHARS <= len(value) <= _MAX_BROWSER_CHARS)
 
 
@@ -254,7 +254,7 @@ def sign_oauth_state(provider: str, tenant_id: str, secret: Union[str, bytes], *
     states are the same. Raises ``ValueError`` for what could not be verified afterwards: a blank
     secret, a blank part, a part holding the ``:`` that separates them, a ``browser`` too short to
     be a secret, a clock that is not a time, or a state longer than a callback would read."""
-    if _blank(secret):
+    if is_blank_secret(secret):
         raise ValueError("a secret is required to sign a state")
     if any(not isinstance(part, str) or _blank(part) or ":" in part
            for part in (provider, tenant_id)):
@@ -298,7 +298,8 @@ async def verify_oauth_state(state: Any, secret: Union[str, bytes], *, provider:
         raise TypeError("used must be a store of the states already used")
     limit = _finite(max_age)
     moment = _finite(time.time() if now is None else now)
-    if limit is None or limit <= 0 or moment is None or _blank(secret) or not _browser_value(browser):
+    if (limit is None or limit <= 0 or moment is None or is_blank_secret(secret)
+            or not _browser_value(browser)):
         return None
     if not isinstance(state, str) or len(state) > _MAX_STATE_CHARS:
         return None

@@ -121,10 +121,10 @@ def test_anything_else_is_not_the_key(header):
     assert not has_bearer_key({"headers": [header]}, KEY)
 
 
-@pytest.mark.parametrize("key", ["", "  ", b"", None, 0, False, "\ud800"],
-                         ids=str.split("empty blank bytes none zero false surrogate"))
+@pytest.mark.parametrize("key", ["", "  ", b"", None, 0, False, "\ud800", "\0", "\u00ad", b"\xa0"],
+                         ids=str.split("empty blank bytes none zero false surrogate nul hyphen no-break"))
 def test_a_blank_key_matches_nothing(key):
-    for token in ("", " ", "None", "0", "False"):
+    for token in ("", " ", "None", "0", "False", "\0", "\u00ad", "\u00c2\u00ad", "\u00a0"):
         assert not has_bearer_key({"headers": [_bearer(token)]}, key)
     assert not has_bearer_key({"headers": None}, key) and not has_bearer_key(None, KEY)
 
@@ -274,9 +274,43 @@ async def test_a_key_that_cannot_be_read_opens_nothing_and_says_so(caplog):
     with caplog.at_level(logging.DEBUG):
         assert not await _reaches(_scope(client=REMOTE, headers=[_bearer(KEY)]), key=broken)
         assert await _reaches(_scope(), key=broken, local_without_key=True)    # it asks for no key
-    [line] = caplog.records
+    line, built = caplog.records
     assert line.getMessage() == "event=internal_key_unreadable error=KeyError"
     assert line.levelno == logging.WARNING and line.exc_info is None
+    assert built.getMessage().startswith("event=internal_open_to_local ")
+
+
+# ── what is said when the guard is built ─────────────────────────────────────────────
+def _said(caplog, **kw):
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG):
+        InternalOnlyMiddleware(_inner, paths=["/metrics"], **kw)
+    assert {line.levelno for line in caplog.records} <= {logging.WARNING}
+    return [" ".join(word for word in line.getMessage().split(" — ")[0].split()) for line in caplog.records]
+
+
+@pytest.mark.parametrize("key, reason", [
+    (None, "missing"), ("", "missing"), (b"", "missing"), ("   ", "blank"), (b"\t\n", "blank"),
+    ("\u00a0", "blank"), ("\u200b", "blank"), (b"\0\0", "blank")],
+    ids=str.split("none empty empty-bytes spaces tab-bytes no-break zero-width nul"))
+async def test_a_guard_whose_key_nobody_holds_says_so_and_stays_closed(key, reason, caplog):
+    assert _said(caplog, key=key) == [f"event=internal_no_key reason={reason}"]
+    [line] = caplog.records
+    assert not any(char.isdigit() for char in line.getMessage())      # nor how long it was
+    assert _said(caplog, key=key, local_without_key=True) == [
+        "event=internal_open_to_local", f"event=internal_no_key reason={reason}"]
+    sent = key.decode() if isinstance(key, bytes) else key or ""
+    for token in (sent, "", " "):
+        header = (b"authorization", b"Bearer " + token.encode())
+        assert not await _reaches(_scope(client=REMOTE, headers=[header]), key=key)
+        assert not await _reaches(_scope(client=REMOTE, headers=[header]), key=key, local_without_key=True)
+
+
+def test_a_guard_with_a_key_says_nothing_until_the_door_with_none_is_opened(caplog):
+    for key in (KEY, KEY.encode(), lambda: KEY, lambda: ""):  # a function is not asked yet
+        assert _said(caplog, key=key) == _said(caplog, key=key, local_without_key=1) == []
+        assert _said(caplog, key=key, local_without_key=True) == ["event=internal_open_to_local"]
+        assert KEY not in caplog.text
 
 
 # ── what a plugin mounted ────────────────────────────────────────────────────────────

@@ -12,7 +12,8 @@ The groups:
 * **crypto** — ``Cipher`` (AES-256-GCM, ``ENC:v1:`` envelope) + ``derive_key``.
   Requires the optional ``cryptography`` backend: ``pip install "cogno-aegis[crypto]"``.
 * **hmac_auth** — ``hmac_sign``/``hmac_verify``/``compare_secret``/``generate_secret``
-  (stdlib only, constant-time): channel-neutral webhook & secret verification.
+  (stdlib only, constant-time): channel-neutral webhook & secret verification. A blank
+  secret (``is_blank_secret``) signs, verifies and matches nothing.
 * **input_guard** — ``InputGuard`` returning a structured ``GuardResult`` (size +
   optional crisis screen). Opt-in defaults live in ``cogno_aegis.safety``.
 * **recovery** — getting in without the usual key: a one-time code in a conversation, a
@@ -54,6 +55,7 @@ from cogno_aegis.hmac_auth import (
     generate_secret,
     hmac_sign,
     hmac_verify,
+    is_blank_secret,
 )
 from cogno_aegis.input_guard import (
     DEFAULT_MAX_AUDIO_SECONDS,
@@ -71,6 +73,7 @@ __all__ = [
     "hmac_sign",
     "hmac_verify",
     "compare_secret",
+    "is_blank_secret",
     "generate_secret",
     "SHA256_PREFIX",
     # input_guard
