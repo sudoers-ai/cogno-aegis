@@ -34,6 +34,7 @@ signatures, plaintext, or the user input they screen.
 - `cogno_aegis.recovery.invites` — INFO `event=invite_changed` (with `action` and the
   number in `invite`); WARNING `event=invite_audit_failed` (with `invite` and the
   exception class in `error`).
+- `cogno_aegis.recovery.login_guard` — nothing: its refusal is the caller's to log.
 
 Keys, passphrases, salts, plaintext, ciphertext, signatures and screened user
 text are **never** logged at any level. Neither are one-time codes, reset tokens,
