@@ -114,6 +114,7 @@ async def test_nothing_is_taken_back_from_a_count_that_is_over_or_at_zero(store,
     await store.decr("n")                                           # it never began
     assert await store.get("n") is None and await store.incr("n", 30) == 1
     await store.decr("n")
+    assert await store.get("n") == "0"                              # and goes no lower
     await store.decr("n")
     assert await store.incr("n", 30) == 1
     clock.now += 30

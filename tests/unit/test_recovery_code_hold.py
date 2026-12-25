@@ -382,10 +382,28 @@ async def test_a_transport_that_fails_is_not_asked_without_end(world, caplog, li
 
 
 async def test_with_no_limits_a_send_that_fails_counts_nothing(world):
-    world.rules = replace(world.rules, unlimited_tries=True)
+    given_back, decr = [], world.kv.decr
+
+    async def noted(key):
+        given_back.append(key)
+        await decr(key)
+
+    world.kv.decr = noted
     fails_with(world, False)
-    assert await world.start() is CodeOutcome.NOT_SENT
-    assert await world.kv.get("#codes:person:acme:v1") is None
+    for unlimited, times in ((True, 0), (1, 1)):                    # ``1`` is not the option's name
+        world.rules = replace(world.rules, unlimited_tries=unlimited)
+        assert await world.start() is CodeOutcome.NOT_SENT and len(given_back) == times
+
+
+async def test_resends_in_flight_together_leave_the_count_at_its_limit(world):
+    """Those refused in that moment are not kept in it, so one that did not go can be asked again."""
+    await world.start()
+    _, mend = fails_with(world, False)
+    got = await asyncio.gather(*(world.say("resend") for _ in range(5)))
+    assert set(got) <= {CodeOutcome.NOT_SENT, CodeOutcome.NO_MORE_CODES}
+    mend()
+    assert await world.say("resend") is CodeOutcome.SENT
+    assert await world.say("resend") is CodeOutcome.NO_MORE_CODES
 
 
 @pytest.mark.parametrize("kept", ["many", "", [5]], ids=repr)

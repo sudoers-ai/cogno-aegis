@@ -299,8 +299,7 @@ async def _count_a_code(hold: CodeHold, store: CodeHoldStore, rules: CodeHoldRul
             return whose
     for whose, most in limits:
         if not await store.count("codes", hold, whose, most, rules.count_seconds):
-            if whose != "person":               # somebody else had the last one in this very moment
-                await store.give_back("codes", hold, "person")
+            await store.give_back("codes", hold, "person")      # another had the last one just now
             return whose
     return ""
 
