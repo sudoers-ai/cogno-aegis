@@ -17,7 +17,8 @@ This library follows the Cogno house rule: **libraries emit, the host configures
   pattern matched, a one-time code asked for after the last try, a gateway refused); or
   a recovery flow met a record or a callback that failed; or the store of used OAuth
   states failed, or a guard could not read its own key, or was built with a key that
-  nobody holds or open on purpose; or a password hash could not be checked.
+  nobody holds or open on purpose; or a password hash could not be checked; or a caller
+  was refused, or a check on one could not be made.
 - **INFO** — `recovery.invites`: an invite was issued, sent again or cancelled; `asgi`: one
   line when a gateway guard is built closed.
 - **DEBUG** — none.
@@ -43,6 +44,24 @@ signatures, plaintext, or the user input they screen.
 - `cogno_aegis.accounts` — WARNING `event=bcrypt_unavailable` (with `reason`: `not_installed`, the
   `bcrypt` extra is missing, or `switched_off`, the host said it holds no such hash; the login was
   refused). Never an address, a name, a password or a hash.
+- `cogno_aegis.principals` — WARNING only, and only closed words, the class of a failure and the
+  template of a route. A token, a role as it was sent, an id, an address, a company or a path never.
+  A host that wants them in its audit reads them from the exception its `on_refused` receives.
+  - `.guard` — `event=access_denied` (a 401; `reason`: `missing_credential`, `invalid_credential`,
+    `call_invalid`, `expired`, `bad_signature` or `malformed`; `error`: a class, or `none`);
+    `event=access_forbidden` (a 403; `scope`: `tenant`, `global`, `role`, `call` or `credential`;
+    `method`: a known one, or `other`; `route`: the template); `event=call_check_failed` (with
+    `error`: the door of a per-call credential could not answer, and the call was refused).
+  - `.login` — `event=access_denied` (`reason`: `inactive_login`, or `claims_stale` with `fields`,
+    the names of the claims that differ); `event=access_unavailable` (a 503; `reason`:
+    `login_store_error`, with `error`); `event=refusal_hook_failed` (with `error`: the host's
+    `on_refused` raised, and the refusal stood).
+  - `.marking` — `event=marking_refused` (with `rule`, the name the host gave it or `no_rules`, and
+    `error`: a class when the rule itself failed, or `none`).
+  - `.resolvers` — `event=reserved_id_refused` (a request named an id that is the server's);
+    `event=identity_patch_refused` (with `reason`: `no_user_id`).
+  - `.company_status` — `event=company_status_unreadable` (with `error`: the company was taken for
+    switched off).
 - `cogno_aegis.crypto` / `cogno_aegis.hmac_auth` — nothing.
 - `cogno_aegis.recovery.code_hold` — WARNING `event=code_hold_locked` (with `tenant`),
   `event=code_hold_no_more_codes` (with `tenant` and, in `limit`, whose count refused the code:
@@ -58,5 +77,5 @@ signatures, plaintext, or the user input they screen.
 - `cogno_aegis.recovery.login_guard` — nothing: its refusal is the caller's to log.
 
 Keys, passwords, their hashes and marks, passphrases, salts, plaintext, ciphertext, signatures,
-tokens, authorization codes, addresses and screened user text are **never** logged at any level.
+tokens, claims, authorization codes, addresses and screened user text are **never** logged at any level.
 Neither are one-time codes, reset tokens, invite addresses, e-mail addresses, or who a person is.
