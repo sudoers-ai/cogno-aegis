@@ -5,7 +5,8 @@ Nothing here knows a role, a route or a company of its own: the host's tables co
 What the library fixes is the direction of every doubt, which is a refusal.
 
 * :mod:`~cogno_aegis.principals.roles` — what a role name means (:class:`RoleSet`,
-  :class:`LoginRoles`). Unknown, blank or malformed is the least privileged.
+  :class:`LoginRoles`). Unknown, blank or malformed is the least privileged;
+* :mod:`~cogno_aegis.principals.resolvers` — from a request to a caller and a company.
 """
 
 from cogno_aegis.principals.errors import (
@@ -17,12 +18,41 @@ from cogno_aegis.principals.errors import (
     ReservedIdError,
     TokenRefused,
 )
+from cogno_aegis.principals.resolvers import (
+    ApiKeyTenantResolver,
+    HeaderIdentityResolver,
+    IdentityDirectory,
+    IdentityFactory,
+    IdentityResolver,
+    IdentityStore,
+    InMemoryIdentityStore,
+    ServerMark,
+    StaticTenantResolver,
+    TenantResolver,
+    TokenIdentityResolver,
+    in_reserved_ids,
+    patch_refusal,
+)
 from cogno_aegis.principals.roles import LoginRoles, RoleSet
 
 __all__ = [
     # roles
     "RoleSet",
     "LoginRoles",
+    # resolvers
+    "ApiKeyTenantResolver",
+    "HeaderIdentityResolver",
+    "IdentityDirectory",
+    "IdentityFactory",
+    "IdentityResolver",
+    "IdentityStore",
+    "InMemoryIdentityStore",
+    "ServerMark",
+    "StaticTenantResolver",
+    "TenantResolver",
+    "TokenIdentityResolver",
+    "in_reserved_ids",
+    "patch_refusal",
     # errors
     "AccessRefused",
     "CallRefused",
