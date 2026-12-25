@@ -371,6 +371,10 @@ app.add_middleware(
   guard inside a mount takes the paths with the prefix of the mount (`/t/{tenant}/metrics`) or without
   it. A parameter stands for any one segment, one of the prefix too, so under a `root_path` a list
   that begins with one guards more: `/{tenant}/debug` is then `/debug` as well.
+- **A sub-application mounted with a `root_path` of its own is not covered by the parent's list**: with
+  `FastAPI(root_path="/sub/v2")` mounted at `/sub`, `/sub/v2/metrics` is its `/metrics`, and it passes
+  a parent that lists `/sub/metrics`, so you MUST guard the sub-application itself
+  (`sub.add_middleware`) or list its paths whole, as they are asked for (`/sub/v2/metrics`).
 - **A proxy that cuts the prefix** (`/served/open` leaves it as `/open`) needs a server that puts it
   back. With `FastAPI(root_path="/served")` alone, the application says it is under a prefix that its
   requests do not have, and an application mounted in it may then read a path from its beginning; the

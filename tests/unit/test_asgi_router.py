@@ -412,6 +412,22 @@ async def test_the_root_path_is_found_behind_what_wraps_the_application(depth):
     assert (await _get(guarded, "/served/metrics"))[0] == 404
 
 
+async def test_a_mounted_application_with_a_root_path_of_its_own_is_guarded_by_itself_or_by_whole_paths():
+    """What the guide tells a host: the list of the parent does not know that prefix."""
+    def built(*guards):
+        parent, sub = FastAPI(), FastAPI(root_path="/sub/v2")
+        sub.router.routes.append(Route("/metrics", _says(HIDDEN)))
+        for paths in guards:
+            sub.add_middleware(InternalOnlyMiddleware, paths=paths)
+        parent.mount("/sub", sub)
+        return parent
+    asked = "/sub/v2/metrics"
+    for listed in ("/metrics", "/sub/metrics"):
+        assert (await _get(InternalOnlyMiddleware(built(), paths=[listed]), asked))[2] == HIDDEN
+    assert (await _get(InternalOnlyMiddleware(built(), paths=[asked]), asked))[0] == 404
+    assert (await _get(built(["/metrics"]), asked))[0] == 404
+
+
 async def test_a_chain_of_wrappers_with_no_end_is_not_followed_for_ever():
     app = _Wrapper(None)
     app.app = app
