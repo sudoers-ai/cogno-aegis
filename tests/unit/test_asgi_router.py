@@ -15,6 +15,7 @@ from starlette.applications import Starlette
 from starlette.routing import Mount, Route, Router
 from starlette.staticfiles import StaticFiles
 
+from cogno_aegis import asgi
 from cogno_aegis.asgi import GatewayOnlyMiddleware, InternalOnlyMiddleware
 
 HIDDEN, OPEN = b"hidden", b"open"
@@ -415,6 +416,59 @@ async def test_a_chain_of_wrappers_with_no_end_is_not_followed_for_ever():
     app = _Wrapper(None)
     app.app = app
     assert (await _get(InternalOnlyMiddleware(app, paths=["/metrics"]), "/metrics"))[0] == 404
+
+
+#: Paths of some 64 KB, as much as a server takes, in which no segment says where they lead.
+LONG = ["/" * 65_000 + "open", "/." * 32_000 + "/open", "/open" + "/" * 65_000 + "x\n",
+        "/%2e" * 16_000 + "/open", "/" + "." * 65_000]
+
+
+@pytest.mark.parametrize("root", ["", "/served", "/." * 32_000], ids=["none", "plain", "long"])
+@pytest.mark.parametrize("path", LONG, ids=["slashes", "dots", "ends in a line break", "escaped", "a name"])
+async def test_the_work_a_long_path_asks_for_is_bounded(path, root, monkeypatch):
+    """Counted, not timed: every segment that is compared, for ten guarded paths."""
+    walked, reached = [0], asgi._reached
+
+    def counted(pattern, parts):
+        for at in reached(pattern, parts):
+            walked[0] += 1
+            assert walked[0] <= 30_000
+            yield at
+    monkeypatch.setattr(asgi, "_reached", counted)
+    guarded = InternalOnlyMiddleware(Starlette(routes=_routes()), paths=(*GUARDED, "/one/more/{name}"))
+    await _get(guarded, path, root)
+    assert walked[0]
+
+
+@pytest.mark.parametrize("segments", [63, 64, 65, 66, 1_000])
+@pytest.mark.parametrize("idle", ["/", "/."])
+async def test_a_path_too_long_to_compare_is_refused_and_never_passed(segments, idle):
+    app = Starlette(routes=[Mount("/", _says(OPEN))])
+    guarded = InternalOnlyMiddleware(app, paths=["/{room}/closed"], key="a-key")
+    for end, refused in (("/open/x", segments > 64), ("/a/closed", True)):
+        path = idle * (segments - 3) + end                   # the empty one before the first "/" is one
+        assert (await _get(app, path))[2] == OPEN
+        assert (await _get(guarded, path))[0] == (404 if refused else 200)
+        assert (await _get(guarded, path, headers=[(b"authorization", b"Bearer a-key")]))[2] == OPEN
+
+
+async def test_a_long_path_that_begins_as_no_guarded_one_does_is_not_refused():
+    app = Starlette(routes=[Mount("/", _says(OPEN))])
+    guarded = InternalOnlyMiddleware(app, paths=["/closed", "/a/{room}/closed"])
+    for path in ("/open" + "/x" * 30_000, "/open/" + "x" * 65_000, "/a/b/open" + "/" * 60_000):
+        assert (await _get(guarded, path))[2] == OPEN
+    # A segment cut in two is not compared: what follows it is not known.
+    for path in ("/a/" + "x" * 9_000 + "/closed", "/a/" + "x" * 9_000 + "/open", "/" + "x" * 9_000):
+        assert (await _get(guarded, path))[0] == 404
+
+
+async def test_a_root_path_too_long_to_compare_closes_what_is_under_it():
+    app = Starlette(routes=[Mount("/", _says(OPEN))])
+    guarded = InternalOnlyMiddleware(app, paths=["/closed"])
+    for root, refused in (("/a" * 63, False), ("/a" * 64, True), ("/" + "a" * 9_000, True)):
+        assert (await _get(app, "/open", root))[2] == OPEN
+        assert (await _get(guarded, "/open", root))[0] == (404 if refused else 200)
+        assert (await _get(guarded, "/closed", root))[0] == 404
 
 
 async def test_a_router_included_whole_is_guarded_by_the_paths_it_answers():

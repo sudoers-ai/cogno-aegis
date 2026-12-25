@@ -23,6 +23,10 @@ every method and body. One that may lead somewhere else than it says (it has a `
 a NUL in it, or an escape that hides one of them) is refused like a guarded one, whatever it is for:
 ``/files/../<folder>`` is the folder that ``/files`` serves, and only the file server knows its name.
 
+**The work a path can ask for is bounded.** The first 64 segments of it are compared, of its first
+8192 characters. A longer one passes when these already say that it is no guarded path; when they do
+not (``/./././`` and so on), it is refused like a guarded one.
+
 Keys and secrets are the host's: this module reads no environment, and it never logs what a request
 carried, a path or an address.
 """
@@ -71,6 +75,9 @@ _HOST = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[^\[\]:/@?#\\\s]+)(?::[0-9]*)?")
 _SPANNING = re.compile(r"\{[^}]*:(?!(?:str|int|float|uuid)\})")
 #: How many wrappers around an application are looked through for its own ``root_path``.
 _MAX_WRAPPERS = 32
+#: How much of a path, or of a ``root_path``, is compared: so many characters of it, and so many
+#: segments, the empty one before its first ``/`` among them.
+_MAX_CHARACTERS, _MAX_SEGMENTS = 8192, 64
 
 #: The characters of a header's name (RFC 9110 §5.6.2).
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
@@ -99,6 +106,8 @@ def _same(presented: str, secret: Union[str, bytes]) -> bool:
 # ── the paths ────────────────────────────────────────────────────────────────────────
 #: The segments a path must begin with, with none of ``_IDLE``; ``None`` is any one segment.
 _Pattern = Tuple[Optional[str], ...]
+#: The segments of a path that was asked for; ``None`` is a rest that was not read.
+_Parts = List[Optional[str]]
 #: The segments that a file server leaves out. To a router they are names like any other.
 _IDLE = ("", ".")
 
@@ -150,29 +159,43 @@ def _without(path: str, root: str) -> str:
     return path[len(root):] if path == root or path.startswith(root + "/") else path
 
 
-def _spellings(paths: Iterable[str]) -> List[List[str]]:
+def _segments(path: str) -> _Parts:
+    """The segments of a path up to the caps, and one ``None`` for whatever comes after them."""
+    parts: _Parts = [*path[:_MAX_CHARACTERS].split("/", _MAX_SEGMENTS)]
+    if len(path) > _MAX_CHARACTERS or len(parts) > _MAX_SEGMENTS:
+        parts[-1] = None                                     # the last one may be cut in two
+    return parts
+
+
+def _spellings(paths: Iterable[str]) -> List[_Parts]:
     """The segments of each path, as it is and without the line breaks and slashes at its end: a
     router matches a path that ends in one as if it did not, and a file server drops the slashes."""
-    return [one.split("/") for one in {end for path in paths for end in (path, path.rstrip("/\n"))}]
+    return [_segments(one) for one in {end for path in paths for end in (path, path.rstrip("/\n"))}]
 
 
-def _reached(pattern: _Pattern, parts: Iterable[str]) -> Iterator[Set[int]]:
+def _reached(pattern: _Pattern, parts: Iterable[Optional[str]]) -> Iterator[Set[int]]:
     """How much of ``pattern`` the segments may stand for, up to each of them. One in ``_IDLE`` is
     read both ways, whatever its neighbours were read as: ``/{name}/x`` is reached by ``/./x``, by
-    ``/a/./x`` and by ``/././x``."""
+    ``/a/./x`` and by ``/././x``. A rest that was not read may be the whole of what is missing. The
+    walk ends at the segment that leaves nothing to reach."""
     at = {0}
     for part in parts:
+        if part is None:
+            yield set(range(len(pattern) + 1))
+            return
         onward = {n + 1 for n in at if n < len(pattern)
                   and (part if pattern[n] is None else pattern[n] == part)}
         at = onward | at if part in _IDLE else onward
         yield at
+        if not at:
+            return
 
 
-def _under(pattern: _Pattern, spellings: Sequence[Sequence[str]]) -> bool:
+def _under(pattern: _Pattern, spellings: Sequence[_Parts]) -> bool:
     return any(len(pattern) in at for parts in spellings for at in _reached(pattern, parts))
 
 
-def _under_past_mounts(pattern: _Pattern, spellings: Sequence[Sequence[str]]) -> bool:
+def _under_past_mounts(pattern: _Pattern, spellings: Sequence[_Parts]) -> bool:
     """:func:`_under` where an application that is mounted may read the path from its beginning,
     the prefix it is mounted on included: the pattern is cut wherever a prefix may end, and the
     path has to be under every piece. It covers more than one application does, never less."""
@@ -238,7 +261,7 @@ class _PathGuard:
             seen |= read
             under = _under_past_mounts
         spellings = _spellings(seen)
-        return any(under(pattern, spellings) for pattern in self._listed(roots))
+        return any(under(pattern, spellings) for pattern in set(self._listed(roots)))
 
     def _listed(self, roots: Iterable[str]) -> Iterable[_Pattern]:
         """The guarded paths, and without the ``root_path`` those that were listed with it, or with
@@ -246,7 +269,7 @@ class _PathGuard:
         parameter stands for any one segment there too, since inside ``/t/{tenant}`` the
         ``root_path`` is ``/t/acme``. One that is itself under a guarded path leaves nothing open."""
         yield from self._paths
-        for parts in (root.split("/") for root in roots):
+        for parts in map(_segments, roots):
             for pattern, start in itertools.product(self._paths, range(len(parts))):
                 reached = list(_reached(pattern, parts[start:]))
                 if any(len(pattern) in at for at in reached):

@@ -358,6 +358,10 @@ app.add_middleware(
   absolute path (`%252e%252e`, `/%252Fetc`). When `/files` serves the folder `site`,
   `/files/../site/report.txt` is `/files/report.txt`, and only the file server knows that name. Whoever
   holds the key may still send one; a browser resolves the `..` itself and never does.
+- **A long path costs a bounded amount of work.** The first 64 segments of a path are compared, of its
+  first 8192 characters. When these say that it is no guarded path, it passes, however long it is; when
+  they do not (`/./././` and so on), it is refused like a guarded one. A `root_path` longer than that
+  closes everything under it.
 - **It compares names, not files.** A file server may give a guarded file another name: a link inside
   the folder, `index.html` under the name of its folder, another case on a file system that ignores it.
   Guard the whole folder, or keep the file out of a folder that is served.
