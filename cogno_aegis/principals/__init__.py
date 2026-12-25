@@ -10,7 +10,8 @@ What the library fixes is the direction of every doubt, which is a refusal.
 * :mod:`~cogno_aegis.principals.tokens` — the signed token of a login (``jwt`` extra);
 * :mod:`~cogno_aegis.principals.login` — the login behind the token, read again;
 * :mod:`~cogno_aegis.principals.guard` — may this caller make this call;
-* :mod:`~cogno_aegis.principals.fastapi_auth` — the guard as dependencies (``fastapi`` extra).
+* :mod:`~cogno_aegis.principals.fastapi_auth` — the guard as dependencies (``fastapi`` extra);
+* :mod:`~cogno_aegis.principals.internal_calls` — a credential that lives for one call.
 """
 
 from cogno_aegis.principals.errors import (
@@ -23,6 +24,13 @@ from cogno_aegis.principals.errors import (
     TokenRefused,
 )
 from cogno_aegis.principals.guard import AccessGuard, CallDoor, RouteCall, RouteTable
+from cogno_aegis.principals.internal_calls import (
+    CallCredentials,
+    CallGrant,
+    CallPolicy,
+    LinkCallCredentials,
+    link_call_door,
+)
 from cogno_aegis.principals.login import ActiveLoginCheck
 from cogno_aegis.principals.resolvers import (
     ApiKeyTenantResolver,
@@ -71,6 +79,12 @@ __all__ = [
     "RouteCall",
     "RouteTable",
     "CallDoor",
+    # calls the server makes to itself
+    "CallCredentials",
+    "CallGrant",
+    "CallPolicy",
+    "LinkCallCredentials",
+    "link_call_door",
     # errors
     "AccessRefused",
     "CallRefused",
