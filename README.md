@@ -105,7 +105,7 @@ guessing a password. Standard library only; import it by its path.
 
 | Module | What it owns |
 |---|---|
-| `code_hold` | a conversation that waits for a code: one hold per person and company; tries limited per person, and codes per person, mailbox and company, in any stretch of so many seconds; codes limited per company and for the whole deployment in a UTC day; and the staff role the proof is worth. An open hold keeps the address and the name until it ends |
+| `code_hold` | a conversation that waits for a code: one hold per person and company; tries limited per person, and codes per person, mailbox and company, in any stretch of so many seconds; codes limited per company and for the whole deployment in a UTC day; a code that did not leave costs nobody one; and the staff role the proof is worth. An open hold keeps the address and the name until it ends |
 | `reset` | the one-use link that gives a login a new password; only digests are stored, and a link opens nothing once the login has another password or another address |
 | `invites` | the invite a new company starts from: its terms, reserve / spend / give back, the desk that issues it |
 | `login_guard` | failed passwords per account, spaced out instead of locked |

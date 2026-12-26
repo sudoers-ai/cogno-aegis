@@ -172,9 +172,12 @@ if role == "VISITOR" and asks_for_access(text) and company_domain_matches(person
 - **`send` answers `True` only when the mail transport ACCEPTED the message for that address.** Look at
   what your transport says of the recipient and return that: a service that answers `True` because
   nothing was raised tells the person «sent» about a code that never went. Anything but `True` is
-  `NOT_SENT`, and an exception is raised again. Either way the hold that was beginning is closed, the
-  person has lost none of their codes and may ask again at once; the other counts keep the attempt,
-  because an exception does not say whether the message had left.
+  `NOT_SENT`, and so is an exception: `send` may raise without harm, and `event=code_hold_not_sent` has
+  its class. The hold that was beginning is closed, one that was open stays open, and the code costs
+  nobody anything: the person, the mailbox, the company and the day have it back. What stays counted is
+  how often your service was asked, whatever it answered. That is what bounds a mail server that fails:
+  `max_sends_per_person`, `max_sends_per_mailbox` and `max_sends_per_company`, and past them the answer
+  is `NOT_SENT` too. A cancellation is raised, once the same is done.
 - `my_scope(codes, purpose)` answers the same service over keys of its own for `purpose`. A service
   that cannot be narrowed raises `CodesNotScopedError`: a code sent for another door would open this
   one.
@@ -185,9 +188,9 @@ if role == "VISITOR" and asks_for_access(text) and company_domain_matches(person
   is old enough no code opens a hold of theirs, the right one included, none is sent and no hold is
   begun: say that they may try again later, and not whether the code was right. The hold is yours to
   end, with that sentence: until then what they write is still read as a code.
-- **`NO_MORE_CODES` says that no code goes out for now.** Where a hold is open, the last one that arrived
-  still works. A person refused by a count that others filled has lost none of their own. The log names
-  the count that refused.
+- **`NO_MORE_CODES` says that no code goes out for now, and `NO_MORE_CODES_TODAY` that none does until
+  the UTC day is over.** Where a hold is open, the last one that arrived still works. A person refused by
+  a count that others filled has lost none of their own. The log names the count that refused.
 - **A limit is so many places.** Each try, each code and each time the mail is asked for takes one, a key
   of its own in the store, and that one is free again when ITS time is over: `count_seconds`, or
   `sends_seconds` for the mails of a mailbox and of a company. So no hour holds more than the limit,
@@ -227,16 +230,19 @@ every code of the hour, and whoever of the company's people comes after them rec
 ends**. The same seven, coming back every hour, take the 300 of the day in fifteen, and then the company
 sends none until midnight UTC. With `max_codes=3` and the defaults:
 
-| `limit=` in the log | how many | who can use them up | who goes without |
-|---|---|---|---|
-| `mailbox` | 5 codes in an hour | two people who name it | that mailbox |
-| `company` | 20 codes in an hour | seven people | that company |
-| `company_day` | 300 codes in a UTC day | the same seven, in fifteen hours | that company |
-| `platform` | 3,000 codes in a UTC day | the same at ten companies | every company |
+| `limit=` in the log | how many | who can use them up | who goes without | answered |
+|---|---|---|---|---|
+| `mailbox` | 5 codes in an hour | two people who name it | that mailbox | `NO_MORE_CODES` |
+| `company` | 20 codes in an hour | seven people | that company | `NO_MORE_CODES` |
+| `company_day` | 300 codes in a UTC day | the same seven, in fifteen hours | that company | `NO_MORE_CODES_TODAY` |
+| `platform` | 3,000 codes in a UTC day | the same at ten companies | every company | `NO_MORE_CODES_TODAY` |
+| `mailbox_sends` | 10 mails asked for in 15 minutes | two people, while its mails fail | that mailbox | `NOT_SENT` |
+| `company_sends` | 40 mails asked for in 15 minutes | eight people, while the mails fail | that company | `NOT_SENT` |
 
-Whoever is refused by a count that others filled is answered `NO_MORE_CODES` and loses none of their own
-codes, and nobody gets in: it is a lock-out, not an opening. The defaults stay on that side on purpose.
-What to do about it:
+`person` and `person_sends` (three codes, and five mails asked for, in an hour) are used up only by the
+person who goes without. The three with `_sends` are reached only by mails that do not leave. Whoever is
+refused by a count that others filled loses none of their own codes, and nobody gets in: it is a
+lock-out, not an opening. The defaults stay on that side on purpose. What to do about it:
 
 - **Alarm on `event=code_hold_no_more_codes` with `limit=company` or `limit=company_day`.** Either the
   company is bringing in many people today, or somebody is using up its codes; `tenant` says which
@@ -245,6 +251,8 @@ What to do about it:
   for its day was just taken, and no company gets another until midnight UTC. That number is there for a
   failure of the deployment itself. Keep it far above what the companies send together, and raise it as
   they grow.
+- **`limit=company_sends`, or many `event=code_hold_not_sent`, is a mail server that fails**, or somebody
+  who gives addresses it refuses. Nobody loses a code by it.
 - **An administrator raises the number by hand**, once they know what it is, by building the rules of
   that company with a larger `max_codes_per_company` or `max_codes_per_company_day`, and puts it back
   afterwards. Nothing here raises it by itself, and the guesses of the table grow with it.

@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import random
 from dataclasses import FrozenInstanceError, dataclass, field, replace
 
 import pytest
@@ -162,8 +163,8 @@ async def test_the_length_of_a_code_is_the_deployment_s():
 
 def test_the_outcomes_are_these_words():
     assert [outcome.value for outcome in CodeOutcome] == [
-        "sent", "not_sent", "not_started", "no_more_codes", "needs_code", "wrong", "locked",
-        "granted", "not_granted"]
+        "sent", "not_sent", "not_started", "no_more_codes", "no_more_codes_today", "needs_code",
+        "wrong", "locked", "granted", "not_granted"]
 
 
 # ── bounded ──────────────────────────────────────────────────────────────────
@@ -183,6 +184,13 @@ def limit_of(key):
     if what.startswith("day-"):
         return "company_day" if whose == "company" else whose
     return {"codes": whose, "sends": f"{whose}_sends"}.get(what, what)
+
+
+def told(limit):
+    """What a person is told where ``limit`` is the one with nothing left."""
+    if limit in DAYS.values():
+        return CodeOutcome.NO_MORE_CODES_TODAY
+    return CodeOutcome.NOT_SENT if limit.endswith("_sends") else CodeOutcome.NO_MORE_CODES
 
 
 def breaks(world, call, how):
@@ -358,7 +366,7 @@ async def test_a_refusal_in_the_middle_gives_back_what_was_taken_before_it(world
         return await take(*given, **named)
 
     world.holds.take_place = late
-    assert await world.start() is CodeOutcome.NO_MORE_CODES and world.codes.mails == []
+    assert await world.start() is told(limit) and world.codes.mails == []
     assert f"event=code_hold_no_more_codes tenant=acme limit={limit}" in caplog.text
     sends = [name for name in LIMITS[:LIMITS.index(limit)] if name.endswith("_sends")]
     assert sorted(limit_of(key) for key in world.counts()) == sorted([limit, *sends])
@@ -472,16 +480,25 @@ async def test_the_codes_of_a_day_come_back_with_the_next_utc_day(world, field, 
         assert await world.start(who=f"v{n}", email=f"ana{n}@a.example") is CodeOutcome.SENT
     before = world.counts()
     for _ in range(9):
-        assert await world.say("resend") is CodeOutcome.NO_MORE_CODES
-        assert await world.start(who="v9") is CodeOutcome.NO_MORE_CODES
+        assert await world.say("resend") is CodeOutcome.NO_MORE_CODES_TODAY
+        assert await world.start(who="v9") is CodeOutcome.NO_MORE_CODES_TODAY
     assert world.counts() == before and len(world.codes.mails) == 3
     assert f"event=code_hold_no_more_codes tenant=acme limit={limit}" in caplog.text
     assert await world.holds.get("acme", "v9") is None
     assert await world.say(world.codes.mails[0][1]) is CodeOutcome.GRANTED  # the one that arrived
     world.clock.now = DAY - 0.5
-    assert await world.start(who="v9") is CodeOutcome.NO_MORE_CODES
+    assert await world.start(who="v9") is CodeOutcome.NO_MORE_CODES_TODAY
     world.clock.now += 0.5
     assert await world.start(who="v9") is CodeOutcome.SENT
+
+
+@pytest.mark.parametrize("field", DAYS)
+async def test_who_has_to_wait_for_the_day_is_not_told_to_come_back_in_an_hour(world, field):
+    """The person, the mailbox and the company have no code left in this hour either."""
+    world.rules = replace(world.rules, max_codes=1, max_codes_per_mailbox=1, max_codes_per_company=1,
+                          max_sends_per_person=1, **{field: 1})
+    await world.start()
+    assert await world.say("resend") is CodeOutcome.NO_MORE_CODES_TODAY
 
 
 @pytest.mark.parametrize("field", DAYS)
@@ -489,7 +506,7 @@ async def test_codes_in_flight_together_do_not_pass_the_day(world, field):
     world.rules = replace(world.rules, **{field: 2})
     got = await asyncio.gather(*(world.start(who=f"v{n}", email=f"ana{n}@a.example")
                                  for n in range(6)))
-    assert sorted(got) == [CodeOutcome.NO_MORE_CODES] * 4 + [CodeOutcome.SENT] * 2
+    assert sorted(got) == [CodeOutcome.NO_MORE_CODES_TODAY] * 4 + [CodeOutcome.SENT] * 2
     assert {value for key, value in world.counts().items() if "#day-" in key} == {"2"}
 
 
@@ -513,7 +530,7 @@ async def test_the_last_code_of_the_deployment_s_day_is_an_error_in_the_log(worl
     world.rules = replace(world.rules, max_codes_per_deployment_day=2)
     got = [await world.start(tenant, "v1", f"ana@{tenant}.example")
            for tenant in ("acme", "bravo", "cedar", "delta")]
-    assert got == [CodeOutcome.SENT] * 2 + [CodeOutcome.NO_MORE_CODES] * 2
+    assert got == [CodeOutcome.SENT] * 2 + [CodeOutcome.NO_MORE_CODES_TODAY] * 2
     assert [r.getMessage() for r in caplog.records if r.levelno > logging.WARNING] == [
         "event=code_hold_platform_ceiling tenant=bravo limit=2"]
     assert caplog.text.count("limit=platform") == 2
@@ -550,7 +567,7 @@ def fails_with(world, how):
     async def send(email, *, sender=None):
         asked.append(email)
         await asyncio.sleep(0)
-        if isinstance(how, type):
+        if isinstance(how, (type, Exception)):
             raise how
         return how
 
@@ -561,29 +578,48 @@ def fails_with(world, how):
     return asked, mend
 
 
-async def test_a_send_that_raises_leaves_no_hold_and_costs_no_code(world):
+async def test_a_send_that_raises_leaves_no_hold_and_costs_no_code(world, caplog):
+    """It is one more code that did not leave, and the log has the class of the failure."""
     world.rules = replace(world.rules, max_codes=1)
-    _, mend = fails_with(world, ConnectionError)
+    _, mend = fails_with(world, ConnectionError("smtp.a.example refused ana@a.example"))
     for replace_live in (False, True):
-        with pytest.raises(ConnectionError):
-            await world.start(replace_live=replace_live)
+        assert await world.start(replace_live=replace_live) is CodeOutcome.NOT_SENT
         assert await world.holds.get("acme", "v1") is None
+    assert [r.getMessage() for r in caplog.records] == [
+        "event=code_hold_not_sent tenant=acme error=ConnectionError"] * 2
     mend()
     assert await world.start() is CodeOutcome.SENT
     assert await world.say(world.code) is CodeOutcome.GRANTED
 
 
 @pytest.mark.parametrize("answer", [False, None, 0, 1, "", "sent", {"sent": False}], ids=repr)
-async def test_a_send_that_did_not_say_true_leaves_no_hold_and_costs_no_code(world, answer):
+async def test_a_send_that_did_not_say_true_leaves_no_hold_and_costs_no_code(world, answer, caplog):
     world.rules = replace(world.rules, max_codes=1)
     _, mend = fails_with(world, answer)
     assert [await world.start() for _ in range(2)] == [CodeOutcome.NOT_SENT] * 2
     assert await world.holds.get("acme", "v1") is None
+    assert caplog.text.count("event=code_hold_not_sent tenant=acme error=refused") == 2
     mend()
     assert await world.start() is CodeOutcome.SENT
 
 
-async def test_a_send_that_is_cancelled_leaves_no_hold(world):
+@pytest.mark.parametrize("how", [False, ConnectionError], ids=["says-no", "raises"])
+async def test_a_code_that_did_not_leave_is_nobody_s(world, how):
+    """Not the person's, the mailbox's, the company's nor the day's: the one there is goes to whoever
+    asks when the mail server is back. Only how often it was asked stays counted."""
+    world.rules = replace(world.rules, max_codes=1, max_codes_per_mailbox=1, max_codes_per_company=1,
+                          max_codes_per_company_day=1, max_codes_per_deployment_day=1)
+    asked, mend = fails_with(world, how)
+    for who in ("v1", "v2", "v1", "v3"):
+        assert await world.start(who=who) is CodeOutcome.NOT_SENT
+    assert len(asked) == 4 and {limit_of(key) for key in world.counts()} == set(LIMITS[5:])
+    mend()
+    assert await world.start() is CodeOutcome.SENT
+    assert {limit_of(key) for key in world.counts()} == set(LIMITS)
+
+
+async def cancelled(world, asking):
+    """Cancel ``asking`` while the code service is at work, and mend the service."""
     begun = asyncio.Event()
 
     async def hangs(email):
@@ -591,52 +627,103 @@ async def test_a_send_that_is_cancelled_leaves_no_hold(world):
         await asyncio.Event().wait()
 
     world.codes.send = hangs
-    task = asyncio.ensure_future(world.start())
+    task = asyncio.ensure_future(asking)
     await begun.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+    del world.codes.send
+
+
+async def test_a_send_that_is_cancelled_leaves_no_hold(world):
+    await cancelled(world, world.start())
     assert await world.holds.get("acme", "v1") is None
+
+
+async def test_a_send_that_is_cancelled_costs_nobody_a_code(world, caplog):
+    world.rules = replace(world.rules, max_codes=1, max_codes_per_mailbox=1, max_codes_per_company=1,
+                          max_codes_per_company_day=1, max_codes_per_deployment_day=1)
+    await cancelled(world, world.start())
+    assert {limit_of(key) for key in world.counts()} == set(LIMITS[5:])
+    assert "code_hold_not_sent" not in caplog.text                  # nobody knows whether it was
+    assert await world.start() is CodeOutcome.SENT
+
+
+async def test_another_code_whose_sending_is_cancelled_leaves_the_hold_as_it_was(world):
+    await world.start()
+    before, counts = await world.holds.get("acme", "v1"), world.counts()
+    await cancelled(world, world.say("resend"))
+    assert await world.holds.get("acme", "v1") == before
+    assert {k: v for k, v in world.counts().items() if "#sends:" not in k} == {
+        k: v for k, v in counts.items() if "#sends:" not in k}
+    assert await world.say(world.code) is CodeOutcome.GRANTED
+
+
+async def test_a_wait_that_is_cancelled_while_it_counts_gives_back_what_it_took(world):
+    """Before the code service is asked at all: the store itself was slow."""
+    count, begun = world.kv.incr, asyncio.Event()
+
+    async def hangs(key, ttl):
+        begun.set()
+        await asyncio.Event().wait()
+
+    world.kv.incr = hangs
+    task = asyncio.ensure_future(world.start())
+    await begun.wait()
+    assert {limit_of(key) for key in world.counts()} == set(LIMITS[:3])
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert world.counts() == {} and await world.holds.get("acme", "v1") is None
+    world.kv.incr = count
+    assert await world.start() is CodeOutcome.SENT
 
 
 async def test_another_code_that_does_not_go_leaves_the_hold_open_and_costs_no_code(world):
     await world.start()
     for how in (ConnectionError, False):
         _, mend = fails_with(world, how)
-        if how is False:
-            assert await world.say("resend") is CodeOutcome.NOT_SENT
-        else:
-            with pytest.raises(how):
-                await world.say("resend")
+        assert await world.say("resend") is CodeOutcome.NOT_SENT
         mend()
         assert await world.holds.get("acme", "v1") is not None
     assert await world.say("resend") is CodeOutcome.SENT
     assert await world.say(world.code) is CodeOutcome.GRANTED
 
 
-@pytest.mark.parametrize("limit", ["mailbox", "company"])
-async def test_a_transport_that_fails_is_not_asked_without_end(world, caplog, limit):
-    world.rules = replace(world.rules, **{f"max_codes_per_{limit}": 4})
-    asked, _ = fails_with(world, False)
-    got = [await world.start() for _ in range(9)]
-    assert got == [CodeOutcome.NOT_SENT] * 4 + [CodeOutcome.NO_MORE_CODES] * 5
-    assert len(asked) == 4 and f"limit={limit}" in caplog.text
+@pytest.mark.parametrize("how", [False, ConnectionError], ids=["says-no", "raises"])
+@pytest.mark.parametrize("limit,most,seconds", [("person", 5, HOUR), ("mailbox", 10, 900),
+                                                ("company", 40, 900)])
+async def test_a_transport_that_fails_is_not_asked_without_end(world, caplog, how, limit, most,
+                                                               seconds):
+    """By one person who changes the address, by many with one mailbox, by the whole of a company."""
+    asked, mend = fails_with(world, how)
+
+    async def one_more(n):
+        return await world.start(who="v1" if limit == "person" else f"v{n}",
+                                 email=ANA if limit == "mailbox" else f"ana{n}@a.example")
+
+    assert {await one_more(n) for n in range(60)} == {CodeOutcome.NOT_SENT} and len(asked) == most
+    assert f"event=code_hold_no_more_codes tenant=acme limit={limit}_sends" in caplog.text
+    mend()
+    world.clock.now += seconds - 0.5
+    assert await one_more(60) is CodeOutcome.NOT_SENT and world.codes.mails == []
+    world.clock.now += 0.5
+    assert await one_more(60) is CodeOutcome.SENT
 
 
 async def test_with_no_limits_a_send_that_fails_counts_nothing(world):
-    given_back, delete = [], world.kv.delete
+    given_back, decr = [], world.kv.decr
 
     async def noted(key):
-        if key.startswith("#"):
-            given_back.append(key)
-        await delete(key)
+        given_back.append(key)
+        await decr(key)
 
-    world.kv.delete = noted
+    world.kv.decr = noted
     fails_with(world, False)
-    for unlimited, times in ((True, 0), (1, 1)):                    # ``1`` is not the option's name
+    for unlimited, days in ((True, 0), (1, 2)):                     # ``1`` is not the option's name
         world.rules = replace(world.rules, unlimited_tries=unlimited)
-        assert await world.start() is CodeOutcome.NOT_SENT and len(given_back) == times
-        assert bool(world.counts()) is (times > 0)
+        assert await world.start() is CodeOutcome.NOT_SENT and len(given_back) == days
+        assert bool(world.counts()) is (days > 0)
 
 
 async def test_resends_in_flight_together_leave_the_count_at_its_limit(world):
@@ -664,7 +751,7 @@ async def test_a_count_of_codes_that_cannot_be_read_is_a_limit_reached(world, li
         return kept
 
     world.kv.get = get
-    assert await world.start() is CodeOutcome.NO_MORE_CODES
+    assert await world.start() is told(limit)
     assert world.codes.mails == [] and world.counts() == {}
     lines = [r.getMessage() for r in caplog.records]
     if isinstance(kept, str) and limit not in DAYS.values():
@@ -815,14 +902,27 @@ async def test_a_store_that_does_not_count_lets_nothing_through(world, call, mad
     await world.start()
     before = world.counts()
     breaks(world, call, made)
+    refused = told("person" if call == "add" else "company_day")
     if call == "add":
         assert await world.say(world.code) is CodeOutcome.LOCKED and world.given == []
-    assert await world.say("resend") is CodeOutcome.NO_MORE_CODES and len(world.codes.mails) == 1
-    assert await world.start(who="v2") is CodeOutcome.NO_MORE_CODES and world.codes.asked == []
+    assert await world.say("resend") is refused and len(world.codes.mails) == 1
+    assert await world.start(who="v2") is refused and world.codes.asked == []
     assert await world.holds.get("acme", "v2") is None and world.counts() == before
     error = made.__name__ if isinstance(made, type) else type(made).__name__
     assert caplog.text.count(f"event=code_hold_count_unreadable error={error}") == (
         3 if call == "add" else 2)
+
+
+@pytest.mark.parametrize("call,not_back", [("delete", {"person", "mailbox", "company"}),
+                                           ("decr", {"company_day", "platform"})])
+async def test_what_the_store_does_not_take_back_only_brings_the_limit_closer(world, call, not_back,
+                                                                              caplog):
+    fails_with(world, False)
+    breaks(world, call, ConnectionError)
+    assert await world.start() is CodeOutcome.NOT_SENT
+    assert await world.holds.get("acme", "v1") is None
+    assert {limit_of(key) for key in world.counts()} == not_back | set(LIMITS[5:])
+    assert caplog.text.count("event=code_hold_count_unreadable error=ConnectionError") == len(not_back)
 
 
 @pytest.mark.parametrize("call,what", [("delete", "codes"), ("decr", "day")])
@@ -888,6 +988,93 @@ def test_the_numbers_a_host_gets_when_it_passes_only_what_it_must():
 def test_the_numbers_of_the_rules_are_whole_and_above_zero(name, value):
     with pytest.raises(ValueError, match=f"^{name} "):
         CodeHoldRules(**{"scope": scoped, "max_tries": 3, "max_codes": 2, name: value})
+
+
+class Ledger:
+    """What was done and when, kept the plain way: everything is written down, and a limit is read by
+    counting what is young enough. ``ends_with`` a day is what counts for that UTC day."""
+
+    def __init__(self, rules):
+        self.rules, self.done = rules, {}
+
+    def limits(self, now, tenant, who, email):
+        """The limits of a code, in the order they are asked: the name, the count, how many, how long."""
+        r, day = self.rules, f"day {int(now // DAY)}"
+        local, _, domain = email.lower().partition("@")
+        mailbox = f"{local.partition('+')[0]}@{domain}"
+        return [("company_day", (day, tenant), r.max_codes_per_company_day, DAY),
+                ("platform", (day,), r.max_codes_per_deployment_day, DAY),
+                ("person", ("codes", tenant, who), r.max_codes, r.count_seconds),
+                ("mailbox", ("codes", mailbox), r.max_codes_per_mailbox, r.count_seconds),
+                ("company", ("codes", tenant), r.max_codes_per_company, r.count_seconds),
+                ("person_sends", ("sends", tenant, who), r.max_sends_per_person, r.count_seconds),
+                ("mailbox_sends", ("sends", mailbox), r.max_sends_per_mailbox, r.sends_seconds),
+                ("company_sends", ("sends", tenant), r.max_sends_per_company, r.sends_seconds)]
+
+    def is_spent(self, now, count, most, seconds):
+        return sum(now - at < seconds for at in self.done.get(count, ())) >= most
+
+    def note(self, now, count):
+        self.done.setdefault(count, []).append(now)
+
+    def ask_for_a_code(self, now, tenant, who, email, leaves):
+        """``(the outcome, the limit that refused)`` of one more code."""
+        if self.is_spent(now, ("tries", tenant, who), self.rules.max_tries, self.rules.count_seconds):
+            return CodeOutcome.LOCKED, None
+        limits = self.limits(now, tenant, who, email)
+        for name, count, most, seconds in limits:
+            if self.is_spent(now, count, most, seconds):
+                return told(name), name
+        for name, count, _, _ in limits:
+            if leaves or name.endswith("_sends"):
+                self.note(now, count)
+        return CodeOutcome.SENT if leaves else CodeOutcome.NOT_SENT, None
+
+
+async def test_every_outcome_is_the_one_a_plain_count_of_everything_foretells():
+    """Random stories: three people, two companies and two mailboxes in several spellings, a mail
+    server that takes the message, refuses it or fails, and a clock that jumps."""
+    seen = set()
+    for seed in range(60):
+        dice = random.Random(seed)
+        world = World(redis=False, sends_seconds=dice.choice((60, 900)),
+                      **{name: dice.choice((1, 2, 3, 50)) for name in PLACES},
+                      **{name: dice.choice((2, 5, 50)) for name in DAYS})
+        ledger, right, given = Ledger(world.rules), {}, []
+        for _ in range(80):
+            world.clock.now += dice.choice([*[0] * 9, 1, 59, 60, 299, TTL, 1_800, 3_599, HOUR, 20_000])
+            now, tenant, who = world.clock.now, dice.choice(["acme", "bravo"]), dice.choice("xyz")
+            answer = dice.choice([True, True, True, False, ConnectionError])
+            _, mend = fails_with(world, answer) if answer is not True else (None, lambda: None)
+            hold, limit = await world.holds.get(tenant, who), None
+            act = "start" if hold is None else dice.choice(["start", "resend", "right", *["000000"] * 3])
+            if act == "start":
+                email = dice.choice([ANA, "Ana+news@a.example", "bia@a.example", "BIA@A.example"])
+                foretold = CodeOutcome.NOT_STARTED
+                if hold is None:
+                    foretold, limit = ledger.ask_for_a_code(now, tenant, who, email, answer is True)
+                got = await world.start(tenant, who, email)
+            elif act == "resend":
+                foretold, limit = ledger.ask_for_a_code(now, tenant, who, hold.email, answer is True)
+                got = await world.say("resend", tenant, who)
+            else:
+                tries = ("tries", tenant, who)
+                foretold = CodeOutcome.LOCKED
+                if not ledger.is_spent(now, tries, world.rules.max_tries, HOUR):
+                    ledger.note(now, tries)
+                    foretold = CodeOutcome.WRONG if act == "000000" else CodeOutcome.GRANTED
+                got = await world.say(right[tenant, who] if act == "right" else act, tenant, who)
+            mend()
+            assert got is foretold, (seed, act, limit)
+            if got is CodeOutcome.SENT:
+                right[tenant, who] = world.code
+            if got is CodeOutcome.GRANTED:
+                given.append((tenant, who))
+            open_now = got not in (CodeOutcome.GRANTED,) if hold else got is CodeOutcome.SENT
+            assert (await world.holds.get(tenant, who) is not None) is open_now
+            assert world.given == given
+            seen |= {got, limit}
+    assert seen >= {*LIMITS, *CodeOutcome} - {CodeOutcome.NEEDS_CODE, CodeOutcome.NOT_GRANTED}
 
 
 def test_one_word_is_not_a_collection_of_words():

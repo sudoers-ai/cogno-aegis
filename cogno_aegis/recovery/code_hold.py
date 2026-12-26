@@ -19,8 +19,10 @@ The code itself — made, sent, compared, spent — belongs to the host's code s
   many tries and codes, a mailbox and a company so many codes, and a company and the whole deployment
   so many in a UTC day. No new hold, new code or new person gives one back. Each is counted BEFORE it
   is used, in one step, so tries in flight together cannot all read a count none of them has raised.
-  The limits of a code are all asked first: a person whom the traffic of others leaves without one,
-  or whose code could not be sent, has lost none of theirs.
+  The limits of a code are all asked first: a person whom the traffic of others leaves without one
+  has lost none of theirs.
+* **A code that did not leave costs nobody one.** The person, the mailbox, the company and the day
+  have it back. What bounds a mail server that fails is how often it is asked, whatever it answers.
 * **One right answer is granted once.** Whoever sent it takes the hold out of the store, in one
   step, BEFORE the host is asked to give anything: of right answers in flight together one is
   ``GRANTED``, however the code service compares them.
@@ -75,8 +77,9 @@ class CodeOutcome(str, Enum):
 
     #: A code went out.
     SENT = "sent"
-    #: The code service did not send it, and it is not one of the person's codes. A hold that was
-    #: only beginning is not left open, and one that was open stands: the person may ask again.
+    #: No code left: the service did not send it, or a mail server has been asked often enough for now
+    #: (the log says which). It is nobody's code. A hold that was only beginning is not left open, and
+    #: one that was open stands: the person may ask again.
     NOT_SENT = "not_sent"
     #: No hold was opened and nothing was sent: one is already open.
     NOT_STARTED = "not_started"
@@ -84,6 +87,9 @@ class CodeOutcome(str, Enum):
     #: says which). Where a hold was open, the last code sent still works while there are tries; a
     #: hold that was only beginning is not left open.
     NO_MORE_CODES = "no_more_codes"
+    #: The same, until the UTC day is over: the company, or the whole deployment, has had its codes of
+    #: the day.
+    NO_MORE_CODES_TODAY = "no_more_codes_today"
     #: The message is not a code. Nothing was counted.
     NEEDS_CODE = "needs_code"
     #: Not the code, or no longer: a code is spent when it is right, and a hold has an end.
@@ -105,7 +111,7 @@ class CodeService(Protocol):
 
     From ``send``, ``True`` must mean that the mail transport ACCEPTED the message for this address.
     A service that answers ``True`` whatever its transport said makes a person wait for a code that
-    never went."""
+    never went. A ``send`` that raises has sent nothing."""
 
     async def send(self, email: str) -> bool: ...
 
@@ -411,19 +417,25 @@ class _Limit(NamedTuple):
     seconds: int
 
 
+#: What a person is told when a count of ``what`` has no place left for a code.
+_REFUSED = {"codes": CodeOutcome.NO_MORE_CODES, "day": CodeOutcome.NO_MORE_CODES_TODAY,
+            "sends": CodeOutcome.NOT_SENT}
+
+
 def _count_seconds(store: CodeHoldStore, rules: CodeHoldRules) -> int:
     """How long a try or a code counts: never less than a hold lasts, or a hold would outlive them."""
     return max(rules.count_seconds, store.ttl_seconds)
 
 
-async def _take_a_code(hold: CodeHold, store: CodeHoldStore,
-                       rules: CodeHoldRules) -> "tuple[str, list[str]]":
-    """Count one more code for this hold: the limit that refuses it, or ``""`` and what was taken.
+async def _take_a_code(hold: CodeHold, store: CodeHoldStore, rules: CodeHoldRules,
+                       taken: "list[str]") -> Optional[_Limit]:
+    """Count one more code for this hold, or answer the limit that refuses it. Every limit is asked
+    before anything is counted, so a refusal by one costs nothing of the others, and the day's first:
+    it is the longest wait. The deployment's comes after the company's, so what one company may not
+    send is never counted there.
 
-    Every limit is asked before anything is counted, so a refusal by one costs nothing of the others,
-    and the day's first: it is the longest wait. The deployment's comes after the company's, so what
-    one company may not send is never counted there. How often the code service was asked is not in
-    what was taken: that counts whatever the answer."""
+    ``taken`` receives what to give back if the code does not leave, each as it is taken. How often
+    the code service was asked is not in it: that counts whatever the answer."""
     seconds = _count_seconds(store, rules)
     limits = (
         _Limit("person", "codes", "person", rules.max_codes, seconds),
@@ -436,54 +448,57 @@ async def _take_a_code(hold: CodeHold, store: CodeHoldStore,
         _Limit("company_sends", "sends", "company", rules.max_sends_per_company, rules.sends_seconds))
     for limit in sorted(limits, key=lambda limit: limit.what != "day"):
         if await store.is_spent(limit.what, hold, limit.whose, limit.most):
-            return limit.name, []
-    taken: "list[str]" = []
+            return limit
     for limit in limits:
         place = await store.take_place(limit.what, hold, limit.whose, limit.most,
                                        seconds=limit.seconds)
         if not place:                                       # another had the last one just now
-            await store.free_places(taken)
-            return limit.name, []
+            return limit
         if limit.what != "sends":
             taken.append(place)
     most = rules.max_codes_per_deployment_day
     if await store.is_spent("day", hold, "platform", most, unread=False):
         logger.error("event=code_hold_platform_ceiling tenant=%s limit=%d", hold.tenant_id, most)
-    return "", taken
+    return None
 
 
 async def _ask_for_code(codes: Any, hold: CodeHold, store: CodeHoldStore, rules: CodeHoldRules,
                         sender: Any) -> CodeOutcome:
     """One more code for this hold, where every limit has a place for it.
 
-    One that was not sent, or whose sending raised, is given back to the person. The other counts keep
-    it: an exception does not say whether the message had left, and a transport that fails is not to
-    be asked without end."""
+    One that did not leave is given back whole, to the person, the mailbox, the company and the day:
+    also one refused in the middle, and one whose sending raised or was cancelled."""
+    counted = rules.unlimited_tries is not True
+    if counted and await store.is_spent("tries", hold, "person", rules.max_tries):
+        return CodeOutcome.LOCKED
     taken: "list[str]" = []
-    if rules.unlimited_tries is not True:
-        if await store.is_spent("tries", hold, "person", rules.max_tries):
-            return CodeOutcome.LOCKED
-        refused, taken = await _take_a_code(hold, store, rules)
-        if refused:
-            logger.warning("event=code_hold_no_more_codes tenant=%s limit=%s",
-                           hold.tenant_id, refused)
-            return CodeOutcome.NO_MORE_CODES
     sent = False
     try:
-        sent = await (codes.send(hold.email) if sender is None
-                      else codes.send(hold.email, sender=sender)) is True
+        refused = await _take_a_code(hold, store, rules, taken) if counted else None
+        if refused is not None:
+            logger.warning("event=code_hold_no_more_codes tenant=%s limit=%s",
+                           hold.tenant_id, refused.name)
+            return _REFUSED[refused.what]
+        why = "refused"
+        try:
+            sent = await (codes.send(hold.email) if sender is None
+                          else codes.send(hold.email, sender=sender)) is True
+        except Exception as exc:                            # the conversation goes on without a code
+            why = type(exc).__name__
+        if not sent:
+            logger.warning("event=code_hold_not_sent tenant=%s error=%s", hold.tenant_id, why)
+        return CodeOutcome.SENT if sent else CodeOutcome.NOT_SENT
     finally:
         if not sent:
-            await store.free_places(taken[:1])              # the person's
-    return CodeOutcome.SENT if sent else CodeOutcome.NOT_SENT
+            await store.free_places(taken)
 
 
 async def start_code_hold(store: CodeHoldStore, codes: CodeService, rules: CodeHoldRules, *,
                           tenant_id: str, identity_id: str, email: str, name: str = "",
                           sender: Any = None, replace_live: bool = False) -> CodeOutcome:
     """Open a hold for this person in this company and send the first code. Only ``SENT`` leaves
-    this hold open: after any other outcome, or an exception of the code service, which is raised
-    again, nobody waits for a code that never went, and the person may begin again at once.
+    this hold open: after any other outcome, or a cancellation, nobody waits for a code that never
+    went, and the person may begin again at once.
 
     Whether the address gives the right to one is the caller's question, asked before
     (``company_domain_matches``). ``sender`` is handed to the code service as it is, for a company
