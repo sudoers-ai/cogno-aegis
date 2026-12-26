@@ -13,8 +13,10 @@ The code itself — made, sent, compared, spent — belongs to the host's code s
   company or person is no code here. A service that cannot be narrowed is refused.
 * **One hold at a time.** ``CodeHoldStore.open`` writes only where no live hold is, in one step:
   two messages that arrive together send one code.
-* **A bounded number of tries and of codes in a time.** A person has so many of each every
-  ``count_seconds``, a mailbox and a company so many codes, and no new hold, new code or new person
+* **A bounded number of tries and of codes in a time, wherever it begins.** A limit is so many
+  places, and each is free again when ITS time is over: one number with one end would let the last
+  seconds of an hour and the first of the next together hold almost twice as many. A person has so
+  many tries and codes, and a mailbox and a company so many codes. No new hold, new code or new person
   gives one back. Each is counted BEFORE it is used, in one step, so tries in flight together cannot
   all read a count none of them has raised. The limits of a code are all asked first: a person whom
   the traffic of others leaves without one, or whose code could not be sent, has lost none of theirs.
@@ -33,8 +35,10 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Awaitable, Callable, Collection, Optional, Protocol, runtime_checkable
+from typing import (Any, Awaitable, Callable, Collection, Iterable, Optional, Protocol,
+                    runtime_checkable)
 from urllib.parse import quote
 
 from cogno_aegis.recovery._checks import is_finite, positive_int, required_text
@@ -46,6 +50,12 @@ logger = logging.getLogger(__name__)
 #: ``on_verified(identity_id, tenant_id)``: give the person what the proof is worth. Only ``True``
 #: means it was given.
 OnVerified = Callable[[str, str], Awaitable[Any]]
+
+#: The most places a limit may have, as each one costs a read of the store. A higher number is for a
+#: limit of the day, which is one number.
+MAX_PLACES = 100
+#: How long the number of a day is kept: past the end of the day, whenever in it the number began.
+_DAY_SECONDS = 26 * 3600
 
 
 @dataclass(frozen=True)
@@ -77,8 +87,8 @@ class CodeOutcome(str, Enum):
     NEEDS_CODE = "needs_code"
     #: Not the code, or no longer: a code is spent when it is right, and a hold has an end.
     WRONG = "wrong"
-    #: The person has had their tries. Until the count ends no code opens a hold of theirs, none is
-    #: sent and none is begun.
+    #: The person has had their tries. Until one of them is old enough no code opens a hold of theirs,
+    #: none is sent and none is begun.
     LOCKED = "locked"
     #: The right code, and the host gave what it is worth.
     GRANTED = "granted"
@@ -107,6 +117,14 @@ def hold_purpose(hold: CodeHold) -> str:
     return f"hold:{quote(hold.tenant_id, safe='')}:{quote(hold.identity_id, safe='')}"
 
 
+def _number_of_places(value: Any, name: str) -> int:
+    """``value`` when a limit may have so many places."""
+    if positive_int(value, name) > MAX_PLACES:
+        raise ValueError(f"{name} must be {MAX_PLACES} or less, as each place costs a read of the "
+                         "store: a higher number is for a limit of the day")
+    return value
+
+
 @dataclass(frozen=True)
 class CodeHoldRules:
     """How holds behave in this deployment.
@@ -114,15 +132,15 @@ class CodeHoldRules:
     * ``scope(service, purpose)`` — the code service as ONE purpose sees it: same mailbox, keys of
       its own. A result of ``None``, the very service it was given, or one over the very same
       ``store``, is refused.
-    * ``max_tries`` / ``max_codes`` — of one person in one company, every ``count_seconds``; the
+    * ``max_tries`` / ``max_codes`` — of one person in one company, in any ``count_seconds``; the
       code that begins a hold is one.
-    * ``max_codes_per_mailbox`` — sent to one mailbox every ``count_seconds``, by whoever asks. The
+    * ``max_codes_per_mailbox`` — sent to one mailbox in any ``count_seconds``, by whoever asks. The
       deployment has one count for a mailbox, its capitals and its ``+tag`` left out.
-    * ``max_codes_per_company`` — sent for one company every ``count_seconds``. As a person with no
+    * ``max_codes_per_company`` — sent for one company in any ``count_seconds``. As a person with no
       code has nothing to try, it also bounds the guesses that many people make together. The
       defaults are small on purpose: a host with more people than that passes its own.
-    * ``count_seconds`` — how long each count lasts, from the first thing it counts. A hold that
-      lasts longer than that makes its counts last as long as itself.
+    * ``count_seconds`` — how long each thing counts, from when IT was made. A hold that lasts longer
+      than that makes them count as long as itself.
     * ``resend_words`` — the messages that ask for another code, in lower case.
     * ``code_digits`` — how long a code is.
     * ``purpose(hold)`` — see ``hold_purpose``. A purpose shared by a whole company makes one
@@ -131,7 +149,9 @@ class CodeHoldRules:
       any other door of the deployment then opens this one.
     * ``unlimited_tries=True`` — UNSAFE: count neither tries nor codes, of anybody. Whoever may ask
       for a new code without end may guess without end, and fill a mailbox.
-    """
+
+    The four numbers of tries and of codes are counted by places, and ``MAX_PLACES`` is the most each
+    may be."""
 
     scope: Optional[Callable[[Any, str], Any]]
     max_tries: int
@@ -146,8 +166,9 @@ class CodeHoldRules:
     unlimited_tries: bool = False
 
     def __post_init__(self) -> None:
-        for name in ("max_tries", "max_codes", "max_codes_per_mailbox", "max_codes_per_company",
-                     "count_seconds", "code_digits"):
+        for name in ("max_tries", "max_codes", "max_codes_per_mailbox", "max_codes_per_company"):
+            _number_of_places(getattr(self, name), name)
+        for name in ("count_seconds", "code_digits"):
             positive_int(getattr(self, name), name)
         if self.scope is None and self.shared_codes is not True:
             raise ValueError("scope is required")
@@ -167,8 +188,20 @@ class CodeHoldRules:
         return view
 
 
+def _check_most(what: str, most: Any) -> None:
+    if what == "day":
+        positive_int(most, "most")
+    else:
+        _number_of_places(most, "most")
+
+
+def _count_unreadable(got: Any) -> None:
+    """Log a count nobody can read by the class of what came: the failure, or the answer."""
+    logger.warning("event=code_hold_count_unreadable error=%s", type(got).__name__)
+
+
 class CodeHoldStore:
-    """The open holds, over a ``KeyValueStore``.
+    """The open holds, and what is counted for them, over a ``KeyValueStore``.
 
     * ``ttl_seconds`` — how long a hold lasts, by ``clock`` as well as by the store's own TTL.
     * ``shared_between_companies=True`` — UNSAFE: one hold per person in the whole deployment. A
@@ -192,6 +225,11 @@ class CodeHoldStore:
         if self._shared:
             return identity_id
         return f"{quote(required_text(tenant_id, 'tenant_id'), safe='')}:{identity_id}"
+
+    @property
+    def ttl_seconds(self) -> int:
+        """How long a hold lasts."""
+        return self._ttl
 
     def now(self) -> float:
         """The time, by the clock holds begin and end by."""
@@ -243,39 +281,94 @@ class CodeHoldStore:
 
     def _whose(self, hold: CodeHold, whose: str) -> str:
         """The key of what is counted for the ``person``, the ``mailbox`` or the ``company`` of a
-        hold. Nothing of the hold itself is in it, or a new hold would begin a new count."""
+        hold, or for the whole ``platform``. Nothing of the hold itself is in it, or a new hold would
+        begin a new count."""
         if whose == "mailbox":
             local, at, domain = hold.email.strip().lower().rpartition("@")
             mailbox = local.partition("+")[0] + at + domain
             return hashlib.sha256(mailbox.encode("utf-8", "surrogatepass")).hexdigest()
         if whose == "company":
             return hold.tenant_id
-        return self._key(hold.tenant_id, hold.identity_id)
+        if whose == "platform":
+            return ""
+        if whose == "person":
+            return self._key(hold.tenant_id, hold.identity_id)
+        raise ValueError("whose must be person, mailbox, company or platform")
 
     def _count_key(self, what: str, hold: CodeHold, whose: str) -> str:
+        if what == "day":                                   # the UTC day it is asked in
+            what = f"day-{datetime.fromtimestamp(self._clock(), timezone.utc):%Y-%m-%d}"
         return f"#{what}:{whose}:{self._whose(hold, whose)}"
 
-    async def count(self, what: str, hold: CodeHold, whose: str, most: int, seconds: int) -> bool:
-        """Count one more ``what``, in one step; is it within ``most``? A store that answers
-        anything but a whole number from one up has counted nothing, and that is no."""
-        made = await self._store.incr(self._count_key(what, hold, whose), max(seconds, self._ttl))
-        if isinstance(made, bool) or not isinstance(made, int) or made < 1:
-            logger.warning("event=code_hold_count_unreadable error=%s", type(made).__name__)
-            return False
-        return made <= most
+    async def take_place(self, what: str, hold: CodeHold, whose: str, most: int, *,
+                         seconds: int) -> str:
+        """Take one of the ``most`` places there are for ``what``, in one step: what was taken, for
+        ``free_places``, or ``""`` when there is none left.
 
-    async def give_back(self, what: str, hold: CodeHold, whose: str) -> None:
-        """Take one ``what`` back from a count, for something that did not happen after all."""
-        await self._store.decr(self._count_key(what, hold, whose))
+        A place is a key of its own and is free again ``seconds`` after IT was taken, so no stretch of
+        so many seconds holds more than ``most``, wherever it begins. ``what="day"`` is the exception:
+        one number, of the UTC day, whatever ``seconds`` says.
 
-    async def is_spent(self, what: str, hold: CodeHold, whose: str, most: int) -> bool:
-        """Has this count of ``what`` reached ``most``? It counts nothing, and a count that cannot
-        be read is a yes."""
-        made = await self._store.get(self._count_key(what, hold, whose))
+        A store that raises, or answers anything but what it should, has given no place."""
+        key = self._count_key(what, hold, whose)
+        _check_most(what, most)
+        positive_int(seconds, "seconds")
         try:
-            return made is not None and not int(made) < most
-        except (ValueError, TypeError):
-            return True
+            if what == "day":
+                made = await self._store.incr(key, _DAY_SECONDS)
+                if isinstance(made, bool) or not isinstance(made, int) or made < 1:
+                    _count_unreadable(made)
+                elif made <= most:
+                    return key
+                else:
+                    await self._store.decr(key)
+                return ""
+            for n in range(most):
+                place = f"#{n}{key}"
+                added = await self._store.add(place, "1", seconds)
+                if added is True:
+                    return place
+                if added is not False:
+                    _count_unreadable(added)
+                    break
+        except Exception as exc:                            # a count nobody can read is a limit reached
+            _count_unreadable(exc)
+        return ""
+
+    async def is_spent(self, what: str, hold: CodeHold, whose: str, most: int, *,
+                       unread: bool = True) -> bool:
+        """Is there no place left for ``what``? It takes none. ``unread`` is the answer for a count
+        that cannot be read: none is left, except to a caller who would say that a limit WAS
+        reached."""
+        key = self._count_key(what, hold, whose)
+        _check_most(what, most)
+        places = [key] if what == "day" else [f"#{n}{key}" for n in range(most)]
+        try:
+            for place in places:
+                kept = await self._store.get(place)
+                if kept is None:
+                    return False
+                if not isinstance(kept, str):
+                    _count_unreadable(kept)
+                    return unread
+                if what == "day":
+                    return int(kept) >= most
+        except Exception as exc:                            # as above
+            _count_unreadable(exc)
+            return unread
+        return True
+
+    async def free_places(self, taken: "Iterable[str]") -> None:
+        """Give back what ``take_place`` gave, one place or several, for something that did not happen
+        after all. What the store does not take back ends by itself: the limit only comes sooner."""
+        for place in [taken] if isinstance(taken, str) else taken:
+            try:
+                if place.startswith("#day-"):
+                    await self._store.decr(place)
+                else:
+                    await self._store.delete(place)
+            except Exception as exc:
+                _count_unreadable(exc)
 
 
 def _hold_of(record: Any) -> CodeHold:
@@ -289,19 +382,30 @@ def _hold_of(record: Any) -> CodeHold:
     return hold
 
 
-async def _count_a_code(hold: CodeHold, store: CodeHoldStore, rules: CodeHoldRules) -> str:
-    """Count one more code for this hold, or answer whose limit refuses it. Every limit is asked
-    before anything is counted, so a refusal by one of them costs nothing of the others."""
+def _count_seconds(store: CodeHoldStore, rules: CodeHoldRules) -> int:
+    """How long a try or a code counts: never less than a hold lasts, or a hold would outlive them."""
+    return max(rules.count_seconds, store.ttl_seconds)
+
+
+async def _count_a_code(hold: CodeHold, store: CodeHoldStore,
+                        rules: CodeHoldRules) -> "tuple[str, list[str]]":
+    """Count one more code for this hold: whose limit refuses it, or ``""`` and what was taken. Every
+    limit is asked before anything is counted, so a refusal by one of them costs nothing of the
+    others."""
+    seconds = _count_seconds(store, rules)
     limits = (("person", rules.max_codes), ("mailbox", rules.max_codes_per_mailbox),
               ("company", rules.max_codes_per_company))
     for whose, most in limits:
         if await store.is_spent("codes", hold, whose, most):
-            return whose
+            return whose, []
+    taken: "list[str]" = []
     for whose, most in limits:
-        if not await store.count("codes", hold, whose, most, rules.count_seconds):
-            await store.give_back("codes", hold, "person")      # another had the last one just now
-            return whose
-    return ""
+        place = await store.take_place("codes", hold, whose, most, seconds=seconds)
+        if not place:
+            await store.free_places(taken[:1])              # another had the last one just now
+            return whose, []
+        taken.append(place)
+    return "", taken
 
 
 async def _ask_for_code(codes: Any, hold: CodeHold, store: CodeHoldStore, rules: CodeHoldRules,
@@ -311,10 +415,11 @@ async def _ask_for_code(codes: Any, hold: CodeHold, store: CodeHoldStore, rules:
     One that was not sent, or whose sending raised, is given back to the person. The mailbox and the
     company keep it in their counts: an exception does not say whether the message had left, and a
     transport that fails is not to be asked without end."""
+    taken: "list[str]" = []
     if rules.unlimited_tries is not True:
         if await store.is_spent("tries", hold, "person", rules.max_tries):
             return CodeOutcome.LOCKED
-        refused = await _count_a_code(hold, store, rules)
+        refused, taken = await _count_a_code(hold, store, rules)
         if refused:
             logger.warning("event=code_hold_no_more_codes tenant=%s limit=%s",
                            hold.tenant_id, refused)
@@ -324,8 +429,8 @@ async def _ask_for_code(codes: Any, hold: CodeHold, store: CodeHoldStore, rules:
         sent = await (codes.send(hold.email) if sender is None
                       else codes.send(hold.email, sender=sender)) is True
     finally:
-        if not sent and rules.unlimited_tries is not True:
-            await store.give_back("codes", hold, "person")
+        if not sent:
+            await store.free_places(taken[:1])              # the person's
     return CodeOutcome.SENT if sent else CodeOutcome.NOT_SENT
 
 
@@ -372,8 +477,8 @@ async def answer_code_hold(hold: CodeHold, text: Any, *, store: CodeHoldStore, c
     digits = re.sub(r"\D", "", clean)
     if len(digits) != rules.code_digits:
         return CodeOutcome.NEEDS_CODE
-    if rules.unlimited_tries is not True and not await store.count(
-            "tries", hold, "person", rules.max_tries, rules.count_seconds):
+    if rules.unlimited_tries is not True and not await store.take_place(
+            "tries", hold, "person", rules.max_tries, seconds=_count_seconds(store, rules)):
         logger.warning("event=code_hold_locked tenant=%s", hold.tenant_id)
         return CodeOutcome.LOCKED
     # Digits of other scripts are counted like any wrong code and never reach a comparison.
@@ -448,5 +553,5 @@ def make_role_elevation(identities: IdentityStore, *, to: str, staff: Collection
 
 
 __all__ = ["CodeHold", "CodeHoldRules", "CodeHoldStore", "CodeOutcome", "CodeService",
-           "IdentityStore", "OnVerified", "answer_code_hold", "elevated_role", "hold_purpose",
-           "make_role_elevation", "start_code_hold"]
+           "IdentityStore", "MAX_PLACES", "OnVerified", "answer_code_hold", "elevated_role",
+           "hold_purpose", "make_role_elevation", "start_code_hold"]

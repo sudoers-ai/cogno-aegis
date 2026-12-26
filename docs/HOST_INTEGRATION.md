@@ -150,6 +150,8 @@ hold = await holds.get(tenant_id, person_id)           # for every message, befo
 if hold is not None:
     outcome = await answer_code_hold(hold, text, store=holds, codes=codes, rules=rules,
                                      on_verified=raise_role)
+    if outcome is CodeOutcome.LOCKED:
+        await holds.clear(tenant_id, person_id)        # their next message is an ordinary one
     return my_words[outcome]
 if role == "VISITOR" and asks_for_access(text) and company_domain_matches(person_email, own_domains):
     outcome = await start_code_hold(holds, codes, rules, tenant_id=tenant_id,
@@ -179,12 +181,18 @@ if role == "VISITOR" and asks_for_access(text) and company_domain_matches(person
 - `on_verified` answers `True` only when the person now has the access. `make_role_elevation` builds
   one. The hold is over before it is called, so of right answers in flight together one is granted, and
   when it raises the person begins again.
-- **`LOCKED` is a state, and the sentence is yours.** The person has had their tries. Until the count
-  ends no code opens a hold of theirs, the right one included, none is sent and no hold is begun: say
-  that they may try again later, and not whether the code was right. `NO_MORE_CODES` says that no code
-  goes out for now; where a hold is open, the last one that did still works. A person refused by the
-  count of the mailbox or of the company has lost none of their own. The log names the count that
-  refused.
+- **`LOCKED` is a state, and the sentence is yours.** The person has had their tries. Until one of them
+  is old enough no code opens a hold of theirs, the right one included, none is sent and no hold is
+  begun: say that they may try again later, and not whether the code was right. The hold is yours to
+  end, with that sentence: until then what they write is still read as a code.
+- **`NO_MORE_CODES` says that no code goes out for now.** Where a hold is open, the last one that arrived
+  still works. A person refused by the count of the mailbox or of the company has lost none of their
+  own. The log names the count that refused.
+- **A limit is so many places.** Each try and each code takes one, a key of its own in the store, and
+  that one is free again when ITS time is over, `count_seconds` later. So no hour holds more than the
+  limit, whenever it begins. A place costs one read, and `MAX_PLACES`, a hundred, is the most a limit
+  may have. A store that raises in one of these calls, or answers anything but what `KeyValueStore`
+  says, is a limit reached: `event=code_hold_count_unreadable`.
 - An open hold has the e-mail address and the name in it until it ends. Counts keep digests and ids.
 
 #### How likely a guess is

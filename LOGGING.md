@@ -71,8 +71,8 @@ signatures, plaintext, or the user input they screen.
   `event=code_hold_no_more_codes` (with `tenant` and, in `limit`, whose count refused the code:
   `person`, `mailbox` or `company`),
   `event=code_hold_unreadable` (with the exception class in `error`),
-  `event=code_hold_count_unreadable` (with the class of what the store answered in `error`:
-  the limit was taken for reached).
+  `event=code_hold_count_unreadable` (with `error`, the class of the failure of the store, or of what
+  it answered: the limit was taken for reached, or what was counted was not given back).
 - `cogno_aegis.recovery.reset` — WARNING `event=password_link_unreadable`,
   `event=password_link_kept` (both with the exception class in `error`).
 - `cogno_aegis.recovery.invites` — INFO `event=invite_changed` (with `action` and the
