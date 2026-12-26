@@ -32,6 +32,7 @@ The code itself — made, sent, compared, spent — belongs to the host's code s
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -111,7 +112,7 @@ class CodeService(Protocol):
 
     From ``send``, ``True`` must mean that the mail transport ACCEPTED the message for this address.
     A service that answers ``True`` whatever its transport said makes a person wait for a code that
-    never went. A ``send`` that raises has sent nothing."""
+    never went: ``mail_new_code`` is for that one. A ``send`` that raises has sent nothing."""
 
     async def send(self, email: str) -> bool: ...
 
@@ -395,6 +396,17 @@ class CodeHoldStore:
             except Exception as exc:
                 _count_unreadable(exc)
 
+    async def once(self, what: str, *, tenant_id: str, identity_id: str,
+                   count_seconds: int = CodeHoldRules.count_seconds) -> bool:
+        """Is this the first ``what`` of this person in this company, in any ``count_seconds``? For a
+        question the host asks once: ``True`` says ask it, and ``False`` that it was asked, or that
+        the store could not say. ``what`` is the host's name for it, and none the flow counts by."""
+        if required_text(what, "what") in ("tries", "codes", "sends", "day"):
+            raise ValueError("what is a name the flow counts by")
+        who = CodeHold(identity_id=identity_id, tenant_id=tenant_id, email="")
+        seconds = max(positive_int(count_seconds, "count_seconds"), self._ttl)
+        return await self.take_place(what, who, "person", 1, seconds=seconds) != ""
+
 
 def _hold_of(record: Any) -> CodeHold:
     hold = CodeHold(identity_id=record["identity_id"], tenant_id=record["tenant_id"],
@@ -549,6 +561,67 @@ async def answer_code_hold(hold: CodeHold, text: Any, *, store: CodeHoldStore, c
     return CodeOutcome.GRANTED if given else CodeOutcome.NOT_GRANTED
 
 
+# ── a service that stores a code before it mails it ─────────────────────────────────────────
+
+
+class _KeptBack:
+    """A code store as ONE send sees it: what the send writes waits here until ``settle``."""
+
+    def __init__(self, store: Any) -> None:
+        self._store = store
+        self._writes: "list[tuple[Callable[..., Awaitable[Any]], Any, Any]]" = []
+
+    async def set(self, *given: Any, **named: Any) -> None:
+        self._writes.append((self._store.set, given, named))
+
+    async def delete(self, *given: Any, **named: Any) -> None:
+        self._writes.append((self._store.delete, given, named))
+
+    async def settle(self) -> None:
+        for write, given, named in self._writes:
+            await write(*given, **named)
+
+
+async def mail_new_code(codes: Any, email: str,
+                        sender: "Optional[Callable[..., Awaitable[Any]]]" = None) -> bool:
+    """Send a new code with ``codes``; did it leave? For a service that stores a code and THEN mails
+    it, and answers ``True`` whatever happened to the mail. A host calls this in the ``send`` of its
+    own ``CodeService``.
+
+    What is believed is the mail carrier's own answer, where only ``True`` is a yes, and what the
+    service stored is written only after it: until then the code that did arrive is the good one, and
+    one that did not leave is kept nowhere. An exception of either is raised, with nothing written.
+
+    ``sender`` is the carrier of this mail, and without it the service's own ``sender`` is. With
+    neither, as on a developer's machine, the code is only stored and the service is believed, as it
+    is when it asked no carrier.
+
+    The service is asked on a copy, by ``send(email, sender=...)``. Its ``send`` has to hand the mail
+    to that ``sender``, and to write through the service's ``store``, with ``set`` and ``delete``
+    alone. From a service that shows no ``store`` nothing can be kept back."""
+    carrier = sender if sender is not None else getattr(codes, "sender", None)
+    store = getattr(codes, "store", None)
+    kept = _KeptBack(store)
+    if store is not None:
+        codes = copy.copy(codes)
+        codes.store = kept
+    if carrier is None:
+        left = await codes.send(email) is True
+    else:
+        took: "list[bool]" = []                             # the carrier's answers, one for each time
+
+        async def asked(*message: Any, **more: Any) -> bool:
+            nth = len(took)
+            took.append(False)                              # one that raises has not taken it
+            took[nth] = await carrier(*message, **more) is True
+            return took[nth]
+
+        left = await codes.send(email, sender=asked) is True and (not took or took[-1])
+    if left:
+        await kept.settle()
+    return left
+
+
 # ── what the proof is worth ─────────────────────────────────────────────────────────────────
 
 
@@ -613,4 +686,4 @@ def make_role_elevation(identities: IdentityStore, *, to: str, staff: Collection
 
 __all__ = ["CodeHold", "CodeHoldRules", "CodeHoldStore", "CodeOutcome", "CodeService",
            "IdentityStore", "MAX_PLACES", "OnVerified", "answer_code_hold", "elevated_role",
-           "hold_purpose", "make_role_elevation", "start_code_hold"]
+           "hold_purpose", "mail_new_code", "make_role_elevation", "start_code_hold"]

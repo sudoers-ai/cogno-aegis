@@ -18,8 +18,11 @@
     leave is nobody's: a send that raises or does not answer `True` is `NOT_SENT`, leaves nobody
     waiting, and gives the code back to the person, the mailbox, the company and the day. How often the
     service is asked is counted whatever it answers (`max_sends_per_person`, `max_sends_per_mailbox`,
-    `max_sends_per_company`, `sends_seconds`). A hold is opened in one step and taken in one step
-    before anything is granted. `make_role_elevation` gives a guest a staff role and never lowers one.
+    `max_sends_per_company`, `sends_seconds`). `mail_new_code` is for a service that stores a code
+    before it mails it: the code that arrived stays good until another one leaves.
+    `CodeHoldStore.once` is for a question a host asks once. A hold is opened in one step and taken in
+    one step before anything is granted. `make_role_elevation` gives a guest a staff role and never
+    lowers one.
   - `reset` — `PasswordResets`, the one-use link that gives a login a new password while the login has
     the password and the address the link was asked under. `confirm(token, current=, change=)` is the
     one way to use a link, and `read` answers only the id of its login. A host MUST call

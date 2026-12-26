@@ -178,6 +178,27 @@ if role == "VISITOR" and asks_for_access(text) and company_domain_matches(person
   how often your service was asked, whatever it answered. That is what bounds a mail server that fails:
   `max_sends_per_person`, `max_sends_per_mailbox` and `max_sends_per_company`, and past them the answer
   is `NOT_SENT` too. A cancellation is raised, once the same is done.
+- **A service that stores the code and THEN mails it, and answers `True` whatever happened to the mail**,
+  goes through `mail_new_code` in the `send` you write. It believes the mail carrier, and it lets what
+  the service stored be written only after the mail left, so the code that did arrive stays good when
+  the next one does not leave:
+
+  ```python
+  class MyCodes:                                       # a CodeService over a service like that
+      def __init__(self, service):
+          self.service, self.store = service, service.store
+
+      async def send(self, email, *, sender=None):
+          return await mail_new_code(self.service, email, sender)
+
+      async def verify(self, email, code):
+          return await self.service.verify(email, code)
+  ```
+
+  It needs three things of that service: `send(email, sender=...)` hands the mail to that `sender`,
+  `sender` is the carrier it has by itself, and `store` is where `send` writes, with `set` and `delete`
+  alone. `my_scope` then answers another `MyCodes`, over the narrowed service. Show its `store`, as
+  here: a purpose that got no keys of its own is refused by it.
 - `my_scope(codes, purpose)` answers the same service over keys of its own for `purpose`. A service
   that cannot be narrowed raises `CodesNotScopedError`: a code sent for another door would open this
   one.
@@ -198,6 +219,9 @@ if role == "VISITOR" and asks_for_access(text) and company_domain_matches(person
   The two limits of the day are one number each, of the UTC day, and may be higher. A store that raises
   in one of these calls, or answers anything but what `KeyValueStore` says, is a limit reached:
   `event=code_hold_count_unreadable`.
+- `await holds.once("which_address", tenant_id=..., identity_id=...)` is `True` one time an hour, or in
+  the `count_seconds` you pass, for that person in that company: for a question you would otherwise put
+  at their every message.
 - An open hold has the e-mail address and the name in it until it ends. Counts keep digests and ids.
 
 #### How likely a guess is

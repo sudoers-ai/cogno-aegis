@@ -32,6 +32,7 @@ from cogno_aegis.recovery.code_hold import (
     answer_code_hold,
     elevated_role,
     hold_purpose,
+    mail_new_code,
     make_role_elevation,
     start_code_hold,
 )
@@ -74,7 +75,8 @@ from cogno_aegis.recovery.stores import KeyValueStore, ProcessMemoryStore, Redis
 __all__ = [
     # code_hold
     "CodeHold", "CodeHoldRules", "CodeHoldStore", "CodeOutcome", "CodeService", "MAX_PLACES",
-    "answer_code_hold", "elevated_role", "hold_purpose", "make_role_elevation", "start_code_hold",
+    "answer_code_hold", "elevated_role", "hold_purpose", "mail_new_code", "make_role_elevation",
+    "start_code_hold",
     # reset
     "PasswordResets", "ResetAccount", "mark_matches", "password_mark", "password_problem",
     # invites

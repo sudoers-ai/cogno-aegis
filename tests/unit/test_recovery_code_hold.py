@@ -8,7 +8,7 @@ import random
 from dataclasses import FrozenInstanceError, dataclass, field, replace
 
 import pytest
-from recovery_doubles import Clock, Codes, FakeRedis, scoped
+from recovery_doubles import Carrier, Clock, Codes, FakeRedis, StoredFirst, scoped
 
 from cogno_aegis.recovery import (
     MAX_PLACES,
@@ -22,6 +22,7 @@ from cogno_aegis.recovery import (
     answer_code_hold,
     elevated_role,
     hold_purpose,
+    mail_new_code,
     make_role_elevation,
     start_code_hold,
 )
@@ -1388,6 +1389,191 @@ async def test_nothing_secret_is_written_anywhere(world, caplog):
     assert [r.getMessage() for r in caplog.records] == ["event=code_hold_locked tenant=acme"]
     for secret in (ANA, "Prado", world.code, "v1", "000000"):
         assert secret not in said
+
+
+# ── a question asked once ────────────────────────────────────────────────────
+
+
+async def test_a_question_is_asked_once_in_a_time_of_one_person_in_one_company(world):
+    async def once(tenant="acme", who="v1", what="which_address", **more):
+        return await world.holds.once(what, tenant_id=tenant, identity_id=who, **more)
+
+    assert [await once() for _ in range(3)] == [True, False, False]
+    assert world.counts() == {"#0#which_address:person:acme:v1": "1"}
+    assert [await once(who="v2"), await once("bravo"), await once(what="which_name")] == [True] * 3
+    world.clock.now += HOUR - 0.5
+    assert await once() is False
+    world.clock.now += 0.5
+    assert [await once(count_seconds=2 * HOUR), await once()] == [True, False]
+    world.clock.now += HOUR
+    assert await once() is False
+    world.clock.now += HOUR
+    assert sorted(await asyncio.gather(*(once() for _ in range(5)))) == [False] * 4 + [True]
+    assert await world.start() is CodeOutcome.SENT                  # it is none of the flow's counts
+
+
+@pytest.mark.parametrize("answer", [None, 1, ConnectionError], ids=repr)
+async def test_a_question_is_not_asked_where_the_store_cannot_say(world, answer, caplog):
+    breaks(world, "add", answer)
+    assert await world.holds.once("which_address", tenant_id="acme", identity_id="v1") is False
+    assert "event=code_hold_count_unreadable" in caplog.text
+
+
+async def test_a_question_has_a_name_of_its_own_and_a_person(world):
+    for name, wrong in (("tenant_id", {"tenant_id": ""}), ("identity_id", {"identity_id": None}),
+                        ("count_seconds", {"count_seconds": 0}), ("what", {"what": " "}),
+                        *(("what", {"what": taken}) for taken in ("tries", "codes", "sends", "day"))):
+        given = {"what": "which_address", "tenant_id": "acme", "identity_id": "v1", **wrong}
+        with pytest.raises(ValueError, match=f"^{name} "):
+            await world.holds.once(given.pop("what"), **given)
+    assert world.counts() == {}
+
+
+# ── a service that stores a code before it mails it ──────────────────────────
+
+
+NOT_TAKEN = pytest.mark.parametrize("answer", [False, None, 0, 1, "sent", {"sent": True},
+                                               ConnectionError], ids=repr)
+
+
+async def mailed(codes, answer, email=ANA, sender=None):
+    """``mail_new_code``, where the exception of a carrier is let through."""
+    if not isinstance(answer, type):
+        return await mail_new_code(codes, email, sender)
+    with pytest.raises(answer):
+        await mail_new_code(codes, email, sender)
+    return False
+
+
+@NOT_TAKEN
+async def test_the_code_that_arrived_stays_good_when_the_next_one_does_not_leave(world, answer):
+    mail = Carrier()
+    codes = StoredFirst(world.kv, mail)
+    assert await mail_new_code(codes, ANA) is True
+    mail.answer = answer
+    assert await mailed(codes, answer) is False
+    arrived, never_left = mail.seen
+    assert await codes.verify(ANA, never_left) is False
+    assert [await codes.verify(ANA, arrived) for _ in range(2)] == [True, False]
+
+
+async def test_the_code_that_leaves_ends_the_one_before_it(world):
+    mail = Carrier()
+    codes = StoredFirst(world.kv, mail)
+    await world.kv.incr(f"tries:{ANA}", TTL)                        # what the service deletes, too
+    assert [await mail_new_code(codes, ANA) for _ in range(2)] == [True, True]
+    assert await world.kv.get(f"tries:{ANA}") is None
+    assert [await codes.verify(ANA, code) for code in mail.seen] == [False, True]
+
+
+@NOT_TAKEN
+async def test_a_code_that_did_not_leave_is_kept_nowhere(world, answer):
+    codes = StoredFirst(world.kv, Carrier(answer))
+    assert await mailed(codes, answer) is False
+    assert await world.kv.get(f"code:{ANA}") is None
+
+
+async def test_with_no_carrier_at_all_the_code_is_only_stored(world):
+    codes = StoredFirst(world.kv)
+    assert await mail_new_code(codes, ANA) is True
+    assert await codes.verify(ANA, await world.kv.get(f"code:{ANA}")) is True
+
+
+async def test_the_carrier_of_one_mail_stands_before_the_service_s_own(world):
+    own, company_s = Carrier(), Carrier()
+    codes = StoredFirst(world.kv, own)
+    assert await mail_new_code(codes, ANA, company_s) is True
+    assert own.seen == [] and len(company_s.seen) == 1
+    company_s.answer = False
+    assert await mail_new_code(codes, ANA, company_s) is False and own.seen == []
+
+
+async def test_a_service_that_hides_how_its_carrier_failed_is_not_believed(world):
+    class Hides(StoredFirst):
+        async def send(self, email, *, sender=None):
+            try:
+                return await super().send(email, sender=sender)
+            except ConnectionError:
+                return True
+
+    codes = Hides(world.kv, Carrier(ConnectionError))
+    assert await mail_new_code(codes, ANA) is False and await world.kv.get(f"code:{ANA}") is None
+
+
+async def test_a_service_that_tries_again_is_believed_by_the_last_answer(world):
+    class Insists(StoredFirst):
+        async def send(self, email, *, sender=None):
+            await super().send(email, sender=sender)
+            return await super().send(email, sender=sender)
+
+    class Moody(Carrier):
+        async def __call__(self, to, subject, body):
+            await super().__call__(to, subject, body)
+            return self.answer.pop(0)
+
+    for answers, left in (([False, True], True), ([True, False], False)):
+        codes = Insists(world.kv, Moody(list(answers)))
+        assert await mail_new_code(codes, ANA) is left
+
+
+@pytest.mark.parametrize("answer", [False, None, 1], ids=repr)
+async def test_a_service_that_says_no_is_believed_whatever_its_carrier_said(world, answer):
+    class Refuses(StoredFirst):
+        async def send(self, email, *, sender=None):
+            await super().send(email, sender=sender)
+            return answer
+
+    for carrier in (Carrier(), None):
+        assert await mail_new_code(Refuses(world.kv, carrier), ANA) is False
+        assert await world.kv.get(f"code:{ANA}") is None
+
+
+async def test_the_service_is_asked_on_a_copy_and_two_mails_at_once_do_not_mix(world):
+    codes, yes, no = StoredFirst(world.kv), Carrier(), Carrier(False)
+    got = await asyncio.gather(mail_new_code(codes, ANA, yes), mail_new_code(codes, ANA, no))
+    assert got == [True, False] and codes.store is world.kv and codes.sender is None
+    assert await codes.verify(ANA, no.seen[0]) is False and await codes.verify(ANA, yes.seen[0]) is True
+
+
+async def test_a_service_that_shows_no_store_is_asked_as_it_is(world):
+    inner = StoredFirst(world.kv, Carrier())
+
+    class Shows:
+        send, sender = inner.send, inner.sender
+
+    assert await mail_new_code(Shows, ANA) is True
+    inner.sender.answer = False
+    assert await mail_new_code(Shows, ANA) is False
+
+
+class Believed:
+    """A host's ``CodeService`` over a service that says yes too soon, as the host's guide shows it."""
+
+    def __init__(self, service):
+        self.service, self.store = service, service.store
+
+    async def send(self, email, *, sender=None):
+        return await mail_new_code(self.service, email, sender)
+
+    async def verify(self, email, code):
+        return await self.service.verify(email, code)
+
+
+async def test_a_person_whose_next_code_does_not_leave_gets_in_with_the_one_that_did(world):
+    mail = Carrier()
+    world.codes = Believed(StoredFirst(world.kv, mail))
+    world.rules = replace(world.rules, scope=lambda codes, purpose: Believed(codes.service))
+    with pytest.raises(CodesNotScopedError):                        # the purpose has no keys of its own
+        await world.start()
+    world.rules = replace(world.rules, scope=lambda codes, purpose: Believed(
+        scoped(codes.service, purpose)))
+    assert await world.start() is CodeOutcome.SENT
+    for answer in (False, ConnectionError):
+        mail.answer = answer
+        assert await world.say("resend") is CodeOutcome.NOT_SENT
+    assert await world.say(mail.seen[-1]) is CodeOutcome.WRONG
+    assert await world.start(who="v2") is CodeOutcome.NOT_SENT
+    assert await world.say(mail.seen[0]) is CodeOutcome.GRANTED and world.given == [("acme", "v1")]
 
 
 # ── what the proof is worth ──────────────────────────────────────────────────
