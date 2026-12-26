@@ -168,7 +168,9 @@ def test_the_outcomes_are_these_words():
 # ── bounded ──────────────────────────────────────────────────────────────────
 
 
-PLACES = ["max_tries", "max_codes", "max_codes_per_mailbox", "max_codes_per_company"]
+PLACES = ["max_tries", "max_codes", "max_codes_per_mailbox", "max_codes_per_company",
+          "max_sends_per_person", "max_sends_per_mailbox", "max_sends_per_company"]
+DAYS = ["max_codes_per_company_day", "max_codes_per_deployment_day"]
 
 
 def breaks(world, call, how):
@@ -700,11 +702,21 @@ def test_a_limit_has_a_hundred_places_and_a_higher_number_is_the_day_s(name):
     """Each place is one read of the store."""
     numbers = {"scope": scoped, "max_tries": 3, "max_codes": 2}
     assert MAX_PLACES == 100 and getattr(CodeHoldRules(**{**numbers, name: 100}), name) == 100
-    with pytest.raises(ValueError, match=f"^{name} must be 100 or less.* a limit of the day$"):
+    with pytest.raises(ValueError, match=f"^{name} must be 100 or less.* max_codes_per_company_day$"):
         CodeHoldRules(**{**numbers, name: 101})
 
 
-@pytest.mark.parametrize("name", [*PLACES, "count_seconds", "code_digits"])
+def test_the_numbers_a_host_gets_when_it_passes_only_what_it_must():
+    rules = CodeHoldRules(scope=scoped, max_tries=5, max_codes=3)
+    assert (rules.max_codes_per_mailbox, rules.max_codes_per_company, rules.count_seconds) == (
+        5, 20, 3_600)
+    assert (rules.max_codes_per_company_day, rules.max_codes_per_deployment_day) == (300, 3_000)
+    assert (rules.max_sends_per_person, rules.max_sends_per_mailbox, rules.max_sends_per_company,
+            rules.sends_seconds) == (5, 10, 40, 900)
+    assert replace(rules, max_codes_per_company_day=10**6, max_codes_per_deployment_day=10**7)
+
+
+@pytest.mark.parametrize("name", [*PLACES, *DAYS, "count_seconds", "sends_seconds", "code_digits"])
 @pytest.mark.parametrize("value", [0, -1, None, True, 2.0, float("inf"), "3"], ids=repr)
 def test_the_numbers_of_the_rules_are_whole_and_above_zero(name, value):
     with pytest.raises(ValueError, match=f"^{name} "):

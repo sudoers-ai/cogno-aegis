@@ -121,7 +121,7 @@ def _number_of_places(value: Any, name: str) -> int:
     """``value`` when a limit may have so many places."""
     if positive_int(value, name) > MAX_PLACES:
         raise ValueError(f"{name} must be {MAX_PLACES} or less, as each place costs a read of the "
-                         "store: a higher number is for a limit of the day")
+                         "store: a higher number is for a limit of the day, max_codes_per_company_day")
     return value
 
 
@@ -139,8 +139,18 @@ class CodeHoldRules:
     * ``max_codes_per_company`` — sent for one company in any ``count_seconds``. As a person with no
       code has nothing to try, it also bounds the guesses that many people make together. The
       defaults are small on purpose: a host with more people than that passes its own.
+    * ``max_codes_per_company_day`` / ``max_codes_per_deployment_day`` — sent in one UTC day, for one
+      company and for all of them together. A crowd at one company closes that company; the second
+      number closes every one of them, so keep it far above the first. It is there for a failure of
+      the deployment's own.
+    * ``max_sends_per_person`` — how often the code service is asked for one person in one company, in
+      any ``count_seconds``, whatever it answers and whatever addresses they give. With fewer than
+      ``max_codes`` it is this number that decides.
+    * ``max_sends_per_mailbox`` / ``max_sends_per_company`` — the same for one mailbox and for one
+      company, in any ``sends_seconds``.
     * ``count_seconds`` — how long each thing counts, from when IT was made. A hold that lasts longer
       than that makes them count as long as itself.
+    * ``sends_seconds`` — the same, for the two numbers above it.
     * ``resend_words`` — the messages that ask for another code, in lower case.
     * ``code_digits`` — how long a code is.
     * ``purpose(hold)`` — see ``hold_purpose``. A purpose shared by a whole company makes one
@@ -150,15 +160,21 @@ class CodeHoldRules:
     * ``unlimited_tries=True`` — UNSAFE: count neither tries nor codes, of anybody. Whoever may ask
       for a new code without end may guess without end, and fill a mailbox.
 
-    The four numbers of tries and of codes are counted by places, and ``MAX_PLACES`` is the most each
-    may be."""
+    The numbers of tries, of codes and of sends are counted by places, and ``MAX_PLACES`` is the most
+    each may be. The two of the day have no such bound."""
 
     scope: Optional[Callable[[Any, str], Any]]
     max_tries: int
     max_codes: int
     max_codes_per_mailbox: int = 5
     max_codes_per_company: int = 20
+    max_codes_per_company_day: int = 300
+    max_codes_per_deployment_day: int = 3_000
+    max_sends_per_person: int = 5
+    max_sends_per_mailbox: int = 10
+    max_sends_per_company: int = 40
     count_seconds: int = 3600
+    sends_seconds: int = 900
     resend_words: Collection[str] = frozenset({"resend", "resend code"})
     code_digits: int = 6
     purpose: Callable[[CodeHold], str] = hold_purpose
@@ -166,9 +182,11 @@ class CodeHoldRules:
     unlimited_tries: bool = False
 
     def __post_init__(self) -> None:
-        for name in ("max_tries", "max_codes", "max_codes_per_mailbox", "max_codes_per_company"):
+        for name in ("max_tries", "max_codes", "max_codes_per_mailbox", "max_codes_per_company",
+                     "max_sends_per_person", "max_sends_per_mailbox", "max_sends_per_company"):
             _number_of_places(getattr(self, name), name)
-        for name in ("count_seconds", "code_digits"):
+        for name in ("max_codes_per_company_day", "max_codes_per_deployment_day", "count_seconds",
+                     "sends_seconds", "code_digits"):
             positive_int(getattr(self, name), name)
         if self.scope is None and self.shared_codes is not True:
             raise ValueError("scope is required")
