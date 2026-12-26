@@ -16,10 +16,11 @@ The code itself — made, sent, compared, spent — belongs to the host's code s
 * **A bounded number of tries and of codes in a time, wherever it begins.** A limit is so many
   places, and each is free again when ITS time is over: one number with one end would let the last
   seconds of an hour and the first of the next together hold almost twice as many. A person has so
-  many tries and codes, and a mailbox and a company so many codes. No new hold, new code or new person
-  gives one back. Each is counted BEFORE it is used, in one step, so tries in flight together cannot
-  all read a count none of them has raised. The limits of a code are all asked first: a person whom
-  the traffic of others leaves without one, or whose code could not be sent, has lost none of theirs.
+  many tries and codes, a mailbox and a company so many codes, and a company and the whole deployment
+  so many in a UTC day. No new hold, new code or new person gives one back. Each is counted BEFORE it
+  is used, in one step, so tries in flight together cannot all read a count none of them has raised.
+  The limits of a code are all asked first: a person whom the traffic of others leaves without one,
+  or whose code could not be sent, has lost none of theirs.
 * **One right answer is granted once.** Whoever sent it takes the hold out of the store, in one
   step, BEFORE the host is asked to give anything: of right answers in flight together one is
   ``GRANTED``, however the code service compares them.
@@ -37,7 +38,7 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
-from typing import (Any, Awaitable, Callable, Collection, Iterable, Optional, Protocol,
+from typing import (Any, Awaitable, Callable, Collection, Iterable, NamedTuple, Optional, Protocol,
                     runtime_checkable)
 from urllib.parse import quote
 
@@ -142,7 +143,7 @@ class CodeHoldRules:
     * ``max_codes_per_company_day`` / ``max_codes_per_deployment_day`` — sent in one UTC day, for one
       company and for all of them together. A crowd at one company closes that company; the second
       number closes every one of them, so keep it far above the first. It is there for a failure of
-      the deployment's own.
+      the deployment's own, and reaching it is an ERROR in the log.
     * ``max_sends_per_person`` — how often the code service is asked for one person in one company, in
       any ``count_seconds``, whatever it answers and whatever addresses they give. With fewer than
       ``max_codes`` it is this number that decides.
@@ -400,44 +401,69 @@ def _hold_of(record: Any) -> CodeHold:
     return hold
 
 
+class _Limit(NamedTuple):
+    """One count a new code has to fit in. ``name`` is what the log calls it."""
+
+    name: str
+    what: str
+    whose: str
+    most: int
+    seconds: int
+
+
 def _count_seconds(store: CodeHoldStore, rules: CodeHoldRules) -> int:
     """How long a try or a code counts: never less than a hold lasts, or a hold would outlive them."""
     return max(rules.count_seconds, store.ttl_seconds)
 
 
-async def _count_a_code(hold: CodeHold, store: CodeHoldStore,
-                        rules: CodeHoldRules) -> "tuple[str, list[str]]":
-    """Count one more code for this hold: whose limit refuses it, or ``""`` and what was taken. Every
-    limit is asked before anything is counted, so a refusal by one of them costs nothing of the
-    others."""
+async def _take_a_code(hold: CodeHold, store: CodeHoldStore,
+                       rules: CodeHoldRules) -> "tuple[str, list[str]]":
+    """Count one more code for this hold: the limit that refuses it, or ``""`` and what was taken.
+
+    Every limit is asked before anything is counted, so a refusal by one costs nothing of the others,
+    and the day's first: it is the longest wait. The deployment's comes after the company's, so what
+    one company may not send is never counted there. How often the code service was asked is not in
+    what was taken: that counts whatever the answer."""
     seconds = _count_seconds(store, rules)
-    limits = (("person", rules.max_codes), ("mailbox", rules.max_codes_per_mailbox),
-              ("company", rules.max_codes_per_company))
-    for whose, most in limits:
-        if await store.is_spent("codes", hold, whose, most):
-            return whose, []
+    limits = (
+        _Limit("person", "codes", "person", rules.max_codes, seconds),
+        _Limit("mailbox", "codes", "mailbox", rules.max_codes_per_mailbox, seconds),
+        _Limit("company", "codes", "company", rules.max_codes_per_company, seconds),
+        _Limit("company_day", "day", "company", rules.max_codes_per_company_day, _DAY_SECONDS),
+        _Limit("platform", "day", "platform", rules.max_codes_per_deployment_day, _DAY_SECONDS),
+        _Limit("person_sends", "sends", "person", rules.max_sends_per_person, seconds),
+        _Limit("mailbox_sends", "sends", "mailbox", rules.max_sends_per_mailbox, rules.sends_seconds),
+        _Limit("company_sends", "sends", "company", rules.max_sends_per_company, rules.sends_seconds))
+    for limit in sorted(limits, key=lambda limit: limit.what != "day"):
+        if await store.is_spent(limit.what, hold, limit.whose, limit.most):
+            return limit.name, []
     taken: "list[str]" = []
-    for whose, most in limits:
-        place = await store.take_place("codes", hold, whose, most, seconds=seconds)
-        if not place:
-            await store.free_places(taken[:1])              # another had the last one just now
-            return whose, []
-        taken.append(place)
+    for limit in limits:
+        place = await store.take_place(limit.what, hold, limit.whose, limit.most,
+                                       seconds=limit.seconds)
+        if not place:                                       # another had the last one just now
+            await store.free_places(taken)
+            return limit.name, []
+        if limit.what != "sends":
+            taken.append(place)
+    most = rules.max_codes_per_deployment_day
+    if await store.is_spent("day", hold, "platform", most, unread=False):
+        logger.error("event=code_hold_platform_ceiling tenant=%s limit=%d", hold.tenant_id, most)
     return "", taken
 
 
 async def _ask_for_code(codes: Any, hold: CodeHold, store: CodeHoldStore, rules: CodeHoldRules,
                         sender: Any) -> CodeOutcome:
-    """One more code for this hold, where its person, its mailbox and its company may have one.
+    """One more code for this hold, where every limit has a place for it.
 
-    One that was not sent, or whose sending raised, is given back to the person. The mailbox and the
-    company keep it in their counts: an exception does not say whether the message had left, and a
-    transport that fails is not to be asked without end."""
+    One that was not sent, or whose sending raised, is given back to the person. The other counts keep
+    it: an exception does not say whether the message had left, and a transport that fails is not to
+    be asked without end."""
     taken: "list[str]" = []
     if rules.unlimited_tries is not True:
         if await store.is_spent("tries", hold, "person", rules.max_tries):
             return CodeOutcome.LOCKED
-        refused, taken = await _count_a_code(hold, store, rules)
+        refused, taken = await _take_a_code(hold, store, rules)
         if refused:
             logger.warning("event=code_hold_no_more_codes tenant=%s limit=%s",
                            hold.tenant_id, refused)

@@ -10,9 +10,10 @@ This library follows the Cogno house rule: **libraries emit, the host configures
   `logging.getLogger("cogno_aegis").setLevel(logging.INFO)`.
 
 ## Level policy
-- **ERROR** — never emitted by this lib. A security primitive **fails loud by
-  raising** (`CryptoUnavailableError`, `DecryptionError`), not by logging an error
-  and continuing.
+- **ERROR** — one line: the last one-time code the whole deployment has for the day was
+  just taken (`recovery.code_hold`), and no company gets another until the day ends.
+  Nothing else is one: a security primitive **fails loud by raising**
+  (`CryptoUnavailableError`, `DecryptionError`), not by logging an error and continuing.
 - **WARNING** — a guard tripped (input rejected for length/audio duration, a crisis
   pattern matched, a one-time code asked for after the last try, a gateway refused); or
   a recovery flow met a record or a callback that failed; or the store of used OAuth
@@ -69,10 +70,14 @@ signatures, plaintext, or the user input they screen.
 - `cogno_aegis.crypto` / `cogno_aegis.hmac_auth` — nothing.
 - `cogno_aegis.recovery.code_hold` — WARNING `event=code_hold_locked` (with `tenant`),
   `event=code_hold_no_more_codes` (with `tenant` and, in `limit`, whose count refused the code:
-  `person`, `mailbox` or `company`),
+  `person`, `mailbox` or `company`; `company_day` or `platform`, the codes of one UTC day, of the
+  company or of the whole deployment; `person_sends`, `mailbox_sends` or `company_sends`, how often
+  the code service was asked to send, whatever it answered),
   `event=code_hold_unreadable` (with the exception class in `error`),
   `event=code_hold_count_unreadable` (with `error`, the class of the failure of the store, or of what
   it answered: the limit was taken for reached, or what was counted was not given back).
+  ERROR `event=code_hold_platform_ceiling` (with `tenant`, the company of that code, and the number
+  in `limit`: the last code the deployment has for the UTC day was just taken).
 - `cogno_aegis.recovery.reset` — WARNING `event=password_link_unreadable`,
   `event=password_link_kept` (both with the exception class in `error`).
 - `cogno_aegis.recovery.invites` — INFO `event=invite_changed` (with `action` and the

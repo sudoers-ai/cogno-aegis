@@ -11,11 +11,14 @@
     and codes per mailbox and per company too (`max_tries`, `max_codes`, `max_codes_per_mailbox`,
     `max_codes_per_company`). A limit is so many places, each free again `count_seconds` after it was
     taken, so no stretch of time holds more than the limit, wherever it begins; `MAX_PLACES` is the
-    most. A new hold gives none back, and a count that cannot be read is a limit reached. A person
-    refused by the count of the mailbox or of the company, or whose code could not be sent, loses none
-    of their own; a send that raises or does not answer `True` leaves nobody waiting for a code. A hold
-    is opened in one step and taken in one step before anything is granted. `make_role_elevation` gives
-    a guest a staff role and never lowers one.
+    most. A company and the whole deployment have so many codes in a UTC day as well
+    (`max_codes_per_company_day`, `max_codes_per_deployment_day`), and how often the service is asked
+    is counted whatever it answers (`max_sends_per_person`, `max_sends_per_mailbox`,
+    `max_sends_per_company`, `sends_seconds`). A new hold gives none back, and a count that cannot be
+    read is a limit reached. A person refused by a count that others filled, or whose code could not be
+    sent, loses none of their own; a send that raises or does not answer `True` leaves nobody waiting
+    for a code. A hold is opened in one step and taken in one step before anything is granted.
+    `make_role_elevation` gives a guest a staff role and never lowers one.
   - `reset` — `PasswordResets`, the one-use link that gives a login a new password while the login has
     the password and the address the link was asked under. `confirm(token, current=, change=)` is the
     one way to use a link, and `read` answers only the id of its login. A host MUST call
