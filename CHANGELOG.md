@@ -16,8 +16,9 @@
     `NO_MORE_CODES_TODAY`. A new hold gives none back, a count that cannot be read is a limit reached,
     and a person refused by a count that others filled loses none of their own. A code that did not
     leave is nobody's: a send that raises or does not answer `True` is `NOT_SENT`, leaves nobody
-    waiting, and gives the code back to the person, the mailbox, the company and the day. How often the
-    service is asked is counted whatever it answers (`max_sends_per_person`, `max_sends_per_mailbox`,
+    waiting, and gives the code back to the person, the mailbox, the company and the day; one whose
+    request is cancelled on its way counts, as its mail may leave all the same. How often the service is
+    asked is counted whatever it answers (`max_sends_per_person`, `max_sends_per_mailbox`,
     `max_sends_per_company`, `sends_seconds`). `mail_new_code` is for a service that stores a code
     before it mails it: the code that arrived stays good until another one leaves.
     `CodeHoldStore.once` is for a question a host asks once. A hold is opened in one step and taken in

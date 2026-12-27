@@ -23,6 +23,7 @@ The code itself — made, sent, compared, spent — belongs to the host's code s
   has lost none of theirs.
 * **A code that did not leave costs nobody one.** The person, the mailbox, the company and the day
   have it back. What bounds a mail server that fails is how often it is asked, whatever it answers.
+  One whose request was cancelled on its way counts, as its mail may leave all the same.
 * **One right answer is granted once.** Whoever sent it takes the hold out of the store, in one
   step, BEFORE the host is asked to give anything: of right answers in flight together one is
   ``GRANTED``, however the code service compares them.
@@ -32,6 +33,7 @@ The code itself — made, sent, compared, spent — belongs to the host's code s
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -112,7 +114,8 @@ class CodeService(Protocol):
 
     From ``send``, ``True`` must mean that the mail transport ACCEPTED the message for this address.
     A service that answers ``True`` whatever its transport said makes a person wait for a code that
-    never went: ``mail_new_code`` is for that one. A ``send`` that raises has sent nothing."""
+    never went: ``mail_new_code`` is for that one. A ``send`` that raises has sent nothing, as far as
+    anybody counts: only ``max_sends_*`` bound a mail that left all the same."""
 
     async def send(self, email: str) -> bool: ...
 
@@ -440,14 +443,14 @@ def _count_seconds(store: CodeHoldStore, rules: CodeHoldRules) -> int:
 
 
 async def _take_a_code(hold: CodeHold, store: CodeHoldStore, rules: CodeHoldRules,
-                       taken: "list[str]") -> Optional[_Limit]:
+                       taken: "list[tuple[str, float]]") -> Optional[_Limit]:
     """Count one more code for this hold, or answer the limit that refuses it. Every limit is asked
     before anything is counted, so a refusal by one costs nothing of the others, and the day's first:
     it is the longest wait. The deployment's comes after the company's, so what one company may not
     send is never counted there.
 
-    ``taken`` receives what to give back if the code does not leave, each as it is taken. How often
-    the code service was asked is not in it: that counts whatever the answer."""
+    ``taken`` receives what to give back if the code does not leave, each as it is taken and with when
+    it ends. How often the code service was asked is not in it: that counts whatever the answer."""
     seconds = _count_seconds(store, rules)
     limits = (
         _Limit("person", "codes", "person", rules.max_codes, seconds),
@@ -462,12 +465,13 @@ async def _take_a_code(hold: CodeHold, store: CodeHoldStore, rules: CodeHoldRule
         if await store.is_spent(limit.what, hold, limit.whose, limit.most):
             return limit
     for limit in limits:
+        ends = store.now() + limit.seconds
         place = await store.take_place(limit.what, hold, limit.whose, limit.most,
                                        seconds=limit.seconds)
         if not place:                                       # another had the last one just now
             return limit
         if limit.what != "sends":
-            taken.append(place)
+            taken.append((place, ends))
     most = rules.max_codes_per_deployment_day
     if await store.is_spent("day", hold, "platform", most, unread=False):
         logger.error("event=code_hold_platform_ceiling tenant=%s limit=%d", hold.tenant_id, most)
@@ -479,11 +483,12 @@ async def _ask_for_code(codes: Any, hold: CodeHold, store: CodeHoldStore, rules:
     """One more code for this hold, where every limit has a place for it.
 
     One that did not leave is given back whole, to the person, the mailbox, the company and the day:
-    also one refused in the middle, and one whose sending raised or was cancelled."""
+    also one refused in the middle, and one whose sending raised. One cancelled while the service was
+    sending it counts, as nobody knows whether it left."""
     counted = rules.unlimited_tries is not True
     if counted and await store.is_spent("tries", hold, "person", rules.max_tries):
         return CodeOutcome.LOCKED
-    taken: "list[str]" = []
+    taken: "list[tuple[str, float]]" = []
     sent = False
     try:
         refused = await _take_a_code(hold, store, rules, taken) if counted else None
@@ -497,12 +502,16 @@ async def _ask_for_code(codes: Any, hold: CodeHold, store: CodeHoldStore, rules:
                           else codes.send(hold.email, sender=sender)) is True
         except Exception as exc:                            # the conversation goes on without a code
             why = type(exc).__name__
+        except BaseException:                               # cancelled: the mail may leave all the same,
+            taken.clear()                                   # so its code counts
+            raise
         if not sent:
             logger.warning("event=code_hold_not_sent tenant=%s error=%s", hold.tenant_id, why)
         return CodeOutcome.SENT if sent else CodeOutcome.NOT_SENT
     finally:
-        if not sent:
-            await store.free_places(taken)
+        if not sent:                    # one that has ended may be somebody else's by now
+            await asyncio.shield(store.free_places(
+                [place for place, ends in taken if store.now() < ends]))
 
 
 async def start_code_hold(store: CodeHoldStore, codes: CodeService, rules: CodeHoldRules, *,
@@ -510,7 +519,7 @@ async def start_code_hold(store: CodeHoldStore, codes: CodeService, rules: CodeH
                           sender: Any = None, replace_live: bool = False) -> CodeOutcome:
     """Open a hold for this person in this company and send the first code. Only ``SENT`` leaves
     this hold open: after any other outcome, or a cancellation, nobody waits for a code that never
-    went, and the person may begin again at once.
+    went, and the person may begin again at once. A code cancelled on its way counts all the same.
 
     Whether the address gives the right to one is the caller's question, asked before
     (``company_domain_matches``). ``sender`` is handed to the code service as it is, for a company
@@ -525,8 +534,8 @@ async def start_code_hold(store: CodeHoldStore, codes: CodeService, rules: CodeH
     try:
         outcome = await _ask_for_code(view, hold, store, rules, sender)
     finally:
-        if outcome is not CodeOutcome.SENT:
-            await store.clear(tenant_id, identity_id)
+        if outcome is not CodeOutcome.SENT:         # done whole, also under a second cancellation
+            await asyncio.shield(store.clear(tenant_id, identity_id))
     return outcome
 
 

@@ -177,7 +177,15 @@ if role == "VISITOR" and asks_for_access(text) and company_domain_matches(person
   nobody anything: the person, the mailbox, the company and the day have it back. What stays counted is
   how often your service was asked, whatever it answered. That is what bounds a mail server that fails:
   `max_sends_per_person`, `max_sends_per_mailbox` and `max_sends_per_company`, and past them the answer
-  is `NOT_SENT` too. A cancellation is raised, once the same is done.
+  is `NOT_SENT` too.
+- **A mail nobody answered for may have left.** A cancellation is raised, and closes the hold that was
+  beginning; if your service had been asked for the code, that code counts. A `send` that gives up
+  waiting for the mail server and raises, or answers `False`, costs nobody a code, also when the server
+  had the message already: what one mailbox may then get is `max_sends_per_mailbox`, ten in fifteen
+  minutes and not five in an hour, and one company `max_sends_per_company`, forty and not twenty, with
+  no limit of the day. So answer `True` when your transport had handed the message over and only the
+  answer did not come: that code counts, and it works if it arrives. And give the transport a time limit
+  well under `sends_seconds`.
 - **A service that stores the code and THEN mails it, and answers `True` whatever happened to the mail**,
   goes through `mail_new_code` in the `send` you write. It believes the mail carrier, and it lets what
   the service stored be written only after the mail left, so the code that did arrive stays good when
@@ -264,9 +272,10 @@ sends none until midnight UTC. With `max_codes=3` and the defaults:
 | `company_sends` | 40 mails asked for in 15 minutes | eight people, while the mails fail | that company | `NOT_SENT` |
 
 `person` and `person_sends` (three codes, and five mails asked for, in an hour) are used up only by the
-person who goes without. The three with `_sends` are reached only by mails that do not leave. Whoever is
-refused by a count that others filled loses none of their own codes, and nobody gets in: it is a
-lock-out, not an opening. The defaults stay on that side on purpose. What to do about it:
+person who goes without. With these defaults the three with `_sends` are reached only by mails that do
+not leave, or that nobody knows to have left. Whoever is refused by a count that others filled loses
+none of their own codes, and nobody gets in: it is a lock-out, not an opening. The defaults stay on that
+side on purpose. What to do about it:
 
 - **Alarm on `event=code_hold_no_more_codes` with `limit=company` or `limit=company_day`.** Either the
   company is bringing in many people today, or somebody is using up its codes; `tenant` says which
@@ -276,10 +285,14 @@ lock-out, not an opening. The defaults stay on that side on purpose. What to do 
   failure of the deployment itself. Keep it far above what the companies send together, and raise it as
   they grow.
 - **`limit=company_sends`, or many `event=code_hold_not_sent`, is a mail server that fails**, or somebody
-  who gives addresses it refuses. Nobody loses a code by it.
+  who gives addresses it refuses. Nobody loses a code by it. Where the codes of a company were raised and
+  its sends were not, it is the crowd of a good day.
 - **An administrator raises the number by hand**, once they know what it is, by building the rules of
   that company with a larger `max_codes_per_company` or `max_codes_per_company_day`, and puts it back
-  afterwards. Nothing here raises it by itself, and the guesses of the table grow with it.
+  afterwards. `max_sends_per_company` goes up with them: 40 mails in fifteen minutes are all it gets,
+  whatever its codes, and with `max_codes_per_company=100` alone sixty of a hundred people who ask
+  together are told `NOT_SENT`. Nothing here raises a number by itself, and the guesses of the table grow
+  with it.
 - **Do not make a code the only way in.** Let an administrator give the role directly.
 
 ### A reset link

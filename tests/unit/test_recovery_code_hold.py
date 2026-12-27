@@ -494,6 +494,17 @@ async def test_the_codes_of_a_day_come_back_with_the_next_utc_day(world, field, 
 
 
 @pytest.mark.parametrize("field", DAYS)
+async def test_another_code_asked_after_midnight_is_one_of_the_new_day(world, field):
+    """Whenever its hold was opened."""
+    world.rules = replace(world.rules, **{field: 1})
+    world.clock.now = DAY - 1.0
+    assert await world.start() is CodeOutcome.SENT
+    assert await world.say("resend") is CodeOutcome.NO_MORE_CODES_TODAY
+    world.clock.now += 1
+    assert await world.say("resend") is CodeOutcome.SENT
+
+
+@pytest.mark.parametrize("field", DAYS)
 async def test_who_has_to_wait_for_the_day_is_not_told_to_come_back_in_an_hour(world, field):
     """The person, the mailbox and the company have no code left in this hour either."""
     world.rules = replace(world.rules, max_codes=1, max_codes_per_mailbox=1, max_codes_per_company=1,
@@ -641,22 +652,27 @@ async def test_a_send_that_is_cancelled_leaves_no_hold(world):
     assert await world.holds.get("acme", "v1") is None
 
 
-async def test_a_send_that_is_cancelled_costs_nobody_a_code(world, caplog):
-    world.rules = replace(world.rules, max_codes=1, max_codes_per_mailbox=1, max_codes_per_company=1,
-                          max_codes_per_company_day=1, max_codes_per_deployment_day=1)
-    await cancelled(world, world.start())
-    assert {limit_of(key) for key in world.counts()} == set(LIMITS[5:])
+@pytest.mark.parametrize("asking", ["start", "resend"])
+async def test_a_mail_cut_on_its_way_is_a_code_that_counts(world, caplog, asking):
+    """A mail server asked in a thread goes on when the wait for it is cancelled. Were its mail
+    nobody's, one mailbox could be sent ten in fifteen minutes and not five in an hour."""
+    async def ask():
+        return await (world.start() if asking == "start" else world.say("resend"))
+
+    if asking == "resend":
+        await world.start()
+    for _ in range(1 if asking == "resend" else 2):
+        await cancelled(world, ask())
+    assert {limit_of(key) for key in world.counts()} == set(LIMITS)
     assert "code_hold_not_sent" not in caplog.text                  # nobody knows whether it was
-    assert await world.start() is CodeOutcome.SENT
+    assert await ask() is CodeOutcome.NO_MORE_CODES
 
 
 async def test_another_code_whose_sending_is_cancelled_leaves_the_hold_as_it_was(world):
     await world.start()
-    before, counts = await world.holds.get("acme", "v1"), world.counts()
+    before = await world.holds.get("acme", "v1")
     await cancelled(world, world.say("resend"))
     assert await world.holds.get("acme", "v1") == before
-    assert {k: v for k, v in world.counts().items() if "#sends:" not in k} == {
-        k: v for k, v in counts.items() if "#sends:" not in k}
     assert await world.say(world.code) is CodeOutcome.GRANTED
 
 
@@ -678,6 +694,71 @@ async def test_a_wait_that_is_cancelled_while_it_counts_gives_back_what_it_took(
     assert world.counts() == {} and await world.holds.get("acme", "v1") is None
     world.kv.incr = count
     assert await world.start() is CodeOutcome.SENT
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["once", "at-every-wait"])
+@pytest.mark.parametrize("while_it", ["counts", "sends", "gives back", "closes"])
+async def test_a_wait_that_is_cut_closes_the_hold_gives_back_and_ends_cancelled(world, while_it,
+                                                                                again):
+    """Cut once, or again at each of its waits, as the cancel scope of a web framework does it."""
+    begun = asyncio.Event()
+
+    async def hangs(*given):
+        begun.set()
+        await asyncio.Event().wait()
+
+    async def slow(key, delete=world.kv.delete):
+        if while_it != "closes" or not key.startswith("#"):
+            begun.set()
+        await asyncio.sleep(0)
+        await delete(key)
+
+    world.kv.delete = slow
+    if while_it == "counts":
+        world.kv.incr = hangs
+    elif while_it == "sends":
+        world.codes.send = hangs
+    else:
+        fails_with(world, False)
+    task = asyncio.ensure_future(world.start())
+    await begun.wait()
+    task.cancel()
+    for _ in range(60):                                             # and what it left to finish finishes
+        await asyncio.sleep(0)
+        if again:
+            task.cancel()
+    assert task.cancelled() and await world.holds.get("acme", "v1") is None
+    assert {limit_of(key) for key in world.counts()} == {
+        "counts": set(), "sends": set(LIMITS)}.get(while_it, set(LIMITS[5:]))
+
+
+@pytest.mark.parametrize("limit", ["mailbox", "company"])
+async def test_a_send_that_fails_after_its_place_ended_frees_nobody_else_s(world, limit):
+    """The place ends an hour after the store WROTE it, and the store may be slow to answer."""
+    world.rules = replace(world.rules, **{f"max_codes_per_{limit}": 1})
+    begun, answer, add, written = asyncio.Event(), asyncio.Event(), world.kv.add, {}
+
+    async def answers_late(key, *given):
+        written.setdefault(limit_of(key), world.clock.now)
+        done = await add(key, *given)
+        world.clock.now += 1
+        return done
+
+    async def hangs(email):
+        begun.set()
+        await answer.wait()
+        return False
+
+    world.kv.add, world.codes.send = answers_late, hangs
+    late = asyncio.ensure_future(world.start())
+    await begun.wait()
+    world.kv.add = add
+    del world.codes.send
+    world.clock.now = written[limit] + HOUR
+    assert await world.start(who="v2") is CodeOutcome.SENT           # the place is this one's now
+    answer.set()
+    assert await late is CodeOutcome.NOT_SENT
+    assert await world.start(who="v3") is CodeOutcome.NO_MORE_CODES and len(world.codes.mails) == 1
 
 
 async def test_another_code_that_does_not_go_leaves_the_hold_open_and_costs_no_code(world):
@@ -1429,6 +1510,18 @@ async def test_a_question_has_a_name_of_its_own_and_a_person(world):
     assert world.counts() == {}
 
 
+async def test_a_question_is_asked_once_while_a_hold_lasts_whatever_the_seconds(world):
+    async def once():
+        return await world.holds.once("which_address", tenant_id="acme", identity_id="v1",
+                                      count_seconds=1)
+
+    assert await once() is True
+    world.clock.now += TTL - 0.5
+    assert await once() is False
+    world.clock.now += 0.5
+    assert await once() is True
+
+
 # ── a service that stores a code before it mails it ──────────────────────────
 
 
@@ -1464,6 +1557,26 @@ async def test_the_code_that_leaves_ends_the_one_before_it(world):
     assert [await mail_new_code(codes, ANA) for _ in range(2)] == [True, True]
     assert await world.kv.get(f"tries:{ANA}") is None
     assert [await codes.verify(ANA, code) for code in mail.seen] == [False, True]
+
+
+async def test_a_service_that_asked_no_carrier_is_believed(world):
+    class HasAWayOfItsOwn(StoredFirst):
+        async def send(self, email, *, sender=None):
+            return await StoredFirst(self.store).send(email)
+
+    codes = HasAWayOfItsOwn(world.kv, Carrier(False))
+    assert await mail_new_code(codes, ANA) is True and codes.sender.seen == []
+
+
+async def test_what_the_service_wrote_is_written_in_its_order(world):
+    class EndsTheOneBefore(StoredFirst):
+        async def send(self, email, *, sender=None):
+            await self.store.delete(f"code:{email}")
+            return await super().send(email, sender=sender)
+
+    codes = EndsTheOneBefore(world.kv, Carrier())
+    assert await mail_new_code(codes, ANA) is True
+    assert await codes.verify(ANA, codes.sender.seen[0]) is True
 
 
 @NOT_TAKEN
