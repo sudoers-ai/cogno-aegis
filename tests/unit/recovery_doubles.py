@@ -1,5 +1,5 @@
 """Stand-ins for what a host injects into ``cogno_aegis.recovery``: a clock, a Redis client that
-keeps TTLs by that clock, and a one-time-code service."""
+keeps TTLs by that clock, one-time-code services, and a mail carrier."""
 
 import asyncio
 import copy
@@ -106,14 +106,47 @@ class Codes:
         return True
 
 
+class Carrier:
+    """A mail server: it answers ``answer``, or raises it. ``seen`` holds the codes of the messages it
+    was given, whatever it said of them."""
+
+    def __init__(self, answer=True):
+        self.answer, self.seen = answer, []
+
+    async def __call__(self, to, subject, body):
+        self.seen.append(body)
+        await asyncio.sleep(0)
+        if isinstance(self.answer, type):
+            raise self.answer
+        return self.answer
+
+
+class StoredFirst(Codes):
+    """A code service that stores the code and THEN mails it, and answers ``True`` whatever happened
+    to the mail."""
+
+    def __init__(self, store, sender=None):
+        super().__init__(store)
+        self.sender = sender
+
+    async def send(self, email, *, sender=None):
+        code = f"{next(self._numbers):06d}"
+        await self.store.set(f"code:{email}", code, ttl_seconds=600)
+        await self.store.delete(f"tries:{email}")
+        carrier = sender or self.sender
+        if carrier is not None:
+            await carrier(email, "Your code", code)
+        return True
+
+
 class Prefixed:
     """One purpose's view of a store."""
 
     def __init__(self, store, purpose):
         self._store, self.purpose = store, purpose
 
-    async def set(self, key, value, ttl):
-        await self._store.set(f"{self.purpose}|{key}", value, ttl)
+    async def set(self, key, value, ttl_seconds):
+        await self._store.set(f"{self.purpose}|{key}", value, ttl_seconds)
 
     async def get(self, key):
         return await self._store.get(f"{self.purpose}|{key}")

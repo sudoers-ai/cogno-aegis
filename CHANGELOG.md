@@ -9,11 +9,21 @@
     `answer_code_hold`, `CodeHoldRules`, `CodeHoldStore`). The code service is narrowed to one
     company and one person, or refused. Tries and codes are counted before they are used, per person,
     and codes per mailbox and per company too (`max_tries`, `max_codes`, `max_codes_per_mailbox`,
-    `max_codes_per_company`, every `count_seconds`); a new hold gives none back, and a count that
-    cannot be read is a limit reached. A person refused by the count of the mailbox or of the company,
-    or whose code could not be sent, loses none of their own; a send that raises or does not answer
-    `True` leaves nobody waiting for a code. A hold is opened in one step and taken in one step before
-    anything is granted. `make_role_elevation` gives a guest a staff role and never lowers one.
+    `max_codes_per_company`). A limit is so many places, each free again `count_seconds` after it was
+    taken, so no stretch of time holds more than the limit, wherever it begins; `MAX_PLACES` is the
+    most. A company and the whole deployment have so many codes in a UTC day as well
+    (`max_codes_per_company_day`, `max_codes_per_deployment_day`): past them the outcome is
+    `NO_MORE_CODES_TODAY`. A new hold gives none back, a count that cannot be read is a limit reached,
+    and a person refused by a count that others filled loses none of their own. A code that did not
+    leave is nobody's: a send that raises or does not answer `True` is `NOT_SENT`, leaves nobody
+    waiting, and gives the code back to the person, the mailbox, the company and the day; one whose
+    request is cancelled on its way counts, as its mail may leave all the same. How often the service is
+    asked is counted whatever it answers (`max_sends_per_person`, `max_sends_per_mailbox`,
+    `max_sends_per_company`, `sends_seconds`). `mail_new_code` is for a service that stores a code
+    before it mails it: the code that arrived stays good until another one leaves.
+    `CodeHoldStore.once` is for a question a host asks once. A hold is opened in one step and taken in
+    one step before anything is granted. `make_role_elevation` gives a guest a staff role and never
+    lowers one.
   - `reset` — `PasswordResets`, the one-use link that gives a login a new password while the login has
     the password and the address the link was asked under. `confirm(token, current=, change=)` is the
     one way to use a link, and `read` answers only the id of its login. A host MUST call
