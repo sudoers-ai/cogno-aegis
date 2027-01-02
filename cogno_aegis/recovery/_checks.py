@@ -13,6 +13,7 @@ def positive_int(value: Any, name: str) -> int:
     return value
 
 
+# The same answer as `cogno_homeo.vocabulary.figures.is_finite`.
 def is_finite(value: Any) -> bool:
     """Is ``value`` an ordinary number: not a boolean, NaN, infinite or too large for a float?"""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
