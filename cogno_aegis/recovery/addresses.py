@@ -162,7 +162,8 @@ def checked_domains(texts: Iterable[Any], *, of_others: Iterable[str], most: int
         raise ValueError("of_others must be a collection of texts")
     if not isinstance(most, int) or isinstance(most, bool) or most < 1:
         raise ValueError("most must be a whole number, 1 or more")
-    taken = frozenset(of_others)
+    # Read as `company_domain_matches` reads them: one that is stored in capitals is taken too.
+    taken = frozenset(email_domain(f"x@{own}") for own in of_others)
     out: list[str] = []
     for text in texts:
         domain = normalized_domain(text)

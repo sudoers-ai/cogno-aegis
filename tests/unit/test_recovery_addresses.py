@@ -58,6 +58,14 @@ def test_only_a_domain_the_company_declared_matches():
         assert company_domain_matches(email, {"a.example", ""}) is False
 
 
+@pytest.mark.parametrize("domain", [
+    "a.example.zz", "a.example.b.example", "b-a.example", "ba.example", "a.examples", "a-example.zz"])
+def test_a_domain_that_only_holds_the_company_s_is_somebody_else_s(domain):
+    """Before it, after it or in the middle: anybody may open one like these."""
+    assert email_domain(f"ana@{domain}") == domain
+    assert company_domain_matches(f"ana@{domain}", {"a.example"}) is False
+
+
 @pytest.mark.parametrize("domain", ["a.example", "mail.zz", "correo.example"])
 def test_with_no_domain_declared_nobody_is_from_the_company(domain):
     """No name of a domain says whose it is: not a word in it, and not the company's own mailbox."""
@@ -150,7 +158,7 @@ def test_a_brand_is_public_under_the_ending_of_any_country(brand):
 
 
 @pytest.mark.parametrize("domain", [
-    "live.kite.example", "yahoo.kite.com", "gmx-kite.com", "myhotmail.com.br", "outlook.kite.zz",
+    "live.kite.example", "yahoo.kite.example", "gmx-kite.example", "myhotmail.com.zz", "outlook.kite.zz",
     "globo.com.kite.zz", "kite.gmail.com", "live.com.example", "live.co.uk.zz", "mail.kite.example",
 ])
 def test_a_company_whose_domain_only_looks_like_a_provider_s_keeps_it(domain):
@@ -186,8 +194,10 @@ def test_two_addresses_in_one_text_prove_nothing_unless_the_host_reads_them_so()
     ("kite.example", "kite.example"), (" @Kite.Example\n", "kite.example"),
     ("caf\u00e9.example", "xn--caf-dma.example"), ("CAF\u00c9.example", "xn--caf-dma.example"),
     ("xn--caf-dma.example", "xn--caf-dma.example"),
+    ("stra\u00dfe.example", "xn--strae-oqa.example"),     # not strasse.example: that is another domain
     ("\uff4bite\u3002example", "kite.example"),           # a full-width letter, an ideographic stop
     ("a" * 63 + ".example", "a" * 63 + ".example"), ("7.kite.example", "7.kite.example"),
+    ("www.kite.example", "www.kite.example"),
 ], ids=ascii)
 def test_a_domain_is_stored_in_one_spelling(text, domain):
     assert normalized_domain(text) == domain
@@ -236,6 +246,16 @@ def test_a_domain_that_is_not_the_company_s_refuses_the_whole_declaration(text, 
     with pytest.raises(DomainRefused) as refused:
         checked_domains(["a.example", text], of_others=others, most=3)
     assert (refused.value.code, refused.value.domain) == (code, domain)
+
+
+@pytest.mark.parametrize("theirs", ["A.EXAMPLE", "A.example", "a.example"])
+def test_a_domain_another_company_has_in_capitals_is_taken_too(theirs):
+    """Else one mailbox would be of two companies: ``company_domain_matches`` reads it in capitals."""
+    others = ["", None, theirs]
+    assert company_domain_matches("ana@a.example", others) is True
+    with pytest.raises(DomainRefused, match="^taken$"):
+        checked_domains(["a.example"], of_others=others, most=3)
+    assert checked_domains(["b.example"], of_others=others, most=3) == ["b.example"]
 
 
 @pytest.mark.parametrize("most", [1, 2, 7])

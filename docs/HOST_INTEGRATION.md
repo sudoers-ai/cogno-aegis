@@ -187,7 +187,7 @@ if role == "VISITOR" and asks_for_access(text) and company_domain_matches(person
 - **A code is offered to a visitor who asks for it.** Whoever already has the role is asked for
   nothing: without the first condition every message of an employee with no open hold sends a code.
 - `own_domains` are the domains the company DECLARED. With none declared nobody is from the company
-  by domain. Read a declaration with `checked_domains` (below), and make the company prove it: the
+  by domain. Read a declaration with `checked_domains` (above), and make the company prove it: the
   list of consumer providers only refuses. Never take the domain of the company's own mailbox for one.
 - `codes` is your one-time-code service (`send(email)`, `verify(email, code)`). It compares in
   constant time and spends the code it accepts.
