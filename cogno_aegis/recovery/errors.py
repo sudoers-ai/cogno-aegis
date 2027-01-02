@@ -26,3 +26,16 @@ class InviteRefused(AegisError, ValueError):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+class DomainRefused(AegisError, ValueError):
+    """The domains a company declared are not to be stored. ``code`` is why: ``not_a_domain``,
+    ``public_provider``, ``taken`` (another company declared it) or ``too_many``. ``domain`` is the
+    one it is about, for the person who wrote it: for ``not_a_domain`` it is their text as it came,
+    of any length and with anything in it, and for ``too_many`` it is ``""``. It is not in the message
+    of the exception."""
+
+    def __init__(self, code: str, domain: str = "") -> None:
+        super().__init__(code)
+        self.code = code
+        self.domain = domain

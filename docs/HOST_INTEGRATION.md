@@ -140,6 +140,29 @@ await RedisKeyValueStore(redis, prefix="hold:").take("start-check")     # raises
 A store of your own implements the eight calls of `KeyValueStore`, `add`, `take`, `incr` and `decr` in
 one step each.
 
+### The domains a company declares
+
+```python
+from cogno_aegis.recovery import DomainRefused, checked_domains
+
+try:
+    own_domains = checked_domains(typed, of_others=declared_by_the_others, most=3)
+except DomainRefused as refused:
+    return my_words[refused.code].format(domain=refused.domain[:60])   # nothing was stored
+```
+
+- Needs the `domains` extra (`idna`); without it the call raises `MissingExtraError`.
+- What comes back is what you store: lower case, the `xn--` form, each once. One refused domain refuses
+  the whole list. The codes are `not_a_domain`, `public_provider`, `taken` and `too_many`.
+- `of_others` has no default: leave the company's own domains out of it, and say `()` when there is no
+  other company. Two companies that declare the same domain at the same moment are for your store to
+  settle, with a unique index or a lock.
+- `refused.domain` of a `not_a_domain` is what the person typed, whole: cut it and escape it before you
+  show it, and do not log it.
+- `is_public_email_domain` is the question behind `public_provider`. It reads `PUBLIC_EMAIL_DOMAINS` and
+  every country of `PUBLIC_EMAIL_BRANDS`. To refuse more, pass
+  `public_domains=PUBLIC_EMAIL_DOMAINS | {"mail.example"}`, here and to `company_domain_matches`.
+
 ### A code in a conversation
 
 ```python
@@ -164,9 +187,8 @@ if role == "VISITOR" and asks_for_access(text) and company_domain_matches(person
 - **A code is offered to a visitor who asks for it.** Whoever already has the role is asked for
   nothing: without the first condition every message of an employee with no open hold sends a code.
 - `own_domains` are the domains the company DECLARED. With none declared nobody is from the company
-  by domain. Ask `company_domain_problem(domain)` when one is declared (`not_a_domain`,
-  `public_provider`), and make the company prove it: the list of consumer providers is short and only
-  refuses. Never take the domain of the company's own mailbox for one.
+  by domain. Read a declaration with `checked_domains` (above), and make the company prove it: the
+  list of consumer providers only refuses. Never take the domain of the company's own mailbox for one.
 - `codes` is your one-time-code service (`send(email)`, `verify(email, code)`). It compares in
   constant time and spends the code it accepts.
 - **`send` answers `True` only when the mail transport ACCEPTED the message for that address.** Look at

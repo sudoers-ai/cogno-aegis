@@ -37,6 +37,7 @@ pip install "cogno-aegis[oauth]"   # + the OAuth code exchange (pulls `httpx`)
 pip install "cogno-aegis[fastapi]" # + the gateway guard as a FastAPI dependency
 pip install "cogno-aegis[bcrypt]"  # + bcrypt password hashes brought from elsewhere
 pip install "cogno-aegis[jwt]"     # + the signed tokens of a login (pulls `PyJWT`)
+pip install "cogno-aegis[domains]" # + the e-mail domains a company declares (pulls `idna`)
 ```
 
 ## The primitives
@@ -101,7 +102,8 @@ before production). Bring your own `CrisisRule`s to extend or replace them.
 
 `cogno_aegis.recovery` holds four flows that let somebody in on the strength of a mailbox or an
 address: a one-time code, a password-reset link, the invite of a new company, and the brake on
-guessing a password. Standard library only; import it by its path.
+guessing a password. Import it by its path. Standard library only, but for the two functions that read
+a declared domain (`normalized_domain`, `checked_domains`), which need the `domains` extra.
 
 | Module | What it owns |
 |---|---|
@@ -110,7 +112,7 @@ guessing a password. Standard library only; import it by its path.
 | `invites` | the invite a new company starts from: its terms, reserve / spend / give back, the desk that issues it |
 | `login_guard` | failed passwords per account, spaced out instead of locked |
 | `stores` | the key/value store with a TTL behind the first two: Redis (your client) or, built by name, process memory |
-| `addresses` | what an e-mail domain proves (only one the company declared), and how an address or a name may be shown |
+| `addresses` | what an e-mail domain proves (only one the company declared), which domains a company may declare and how they are stored, and how an address or a name may be shown |
 
 ```python
 import asyncio
