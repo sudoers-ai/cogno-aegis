@@ -10,17 +10,21 @@ cogno_aegis.recovery — getting in without the usual key: a one-time code, a re
 * ``addresses`` — what an e-mail address proves, and how an address or a name may be shown.
 
 The host injects the store, the mail, the clock, the numbers and every sentence a person reads.
-Rules answer codes. Standard library only.
+Rules answer codes. Standard library only, but for ``normalized_domain`` and ``checked_domains``,
+which need the ``domains`` extra when they are called.
 """
 
 from cogno_aegis.recovery.addresses import (
+    PUBLIC_EMAIL_BRANDS,
     PUBLIC_EMAIL_DOMAINS,
+    checked_domains,
     company_domain_matches,
     company_domain_problem,
     email_domain,
     is_public_email_domain,
     mask_email,
     name_for_mail,
+    normalized_domain,
 )
 from cogno_aegis.recovery.code_hold import (
     MAX_PLACES,
@@ -36,7 +40,12 @@ from cogno_aegis.recovery.code_hold import (
     make_role_elevation,
     start_code_hold,
 )
-from cogno_aegis.recovery.errors import CodesNotScopedError, InviteRefused, StoreFullError
+from cogno_aegis.recovery.errors import (
+    CodesNotScopedError,
+    DomainRefused,
+    InviteRefused,
+    StoreFullError,
+)
 from cogno_aegis.recovery.invites import (
     MODE_INVITE,
     MODE_OFF,
@@ -89,8 +98,9 @@ __all__ = [
     # stores
     "KeyValueStore", "ProcessMemoryStore", "RedisKeyValueStore",
     # addresses
-    "PUBLIC_EMAIL_DOMAINS", "company_domain_matches", "company_domain_problem", "email_domain",
-    "is_public_email_domain", "mask_email", "name_for_mail",
+    "PUBLIC_EMAIL_BRANDS", "PUBLIC_EMAIL_DOMAINS", "checked_domains", "company_domain_matches",
+    "company_domain_problem", "email_domain", "is_public_email_domain", "mask_email",
+    "name_for_mail", "normalized_domain",
     # errors
-    "CodesNotScopedError", "InviteRefused", "StoreFullError",
+    "CodesNotScopedError", "DomainRefused", "InviteRefused", "StoreFullError",
 ]

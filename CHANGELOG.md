@@ -38,7 +38,10 @@
     `decr` takes one back from a live count.
   - `addresses` — `company_domain_matches` against the domains a company declared,
     `company_domain_problem` (`not_a_domain`, `public_provider`), `email_domain`, `mask_email`,
-    `name_for_mail`.
+    `name_for_mail`. `checked_domains` reads the domains a company declares, or raises `DomainRefused`
+    with one of four codes, and `normalized_domain` reads one; both need the new `domains` extra
+    (`idna`). `is_public_email_domain` reads `PUBLIC_EMAIL_DOMAINS`, which knows more providers, and
+    `PUBLIC_EMAIL_BRANDS`, those that open a domain in each country.
 - `LOGGING.md` lists the events of `recovery`, and a test keeps the list equal to the code.
 - `cogno_aegis.oauth`: a tenant's OAuth grant. `OAuthVault` (protocol) and `InMemoryOAuthVault`
   keep the app credentials and the tokens, encrypted by the cipher they are given;

@@ -8,7 +8,7 @@ import importlib, pkgutil, sys
 
 class Refuse:
     def find_spec(self, name, path=None, target=None):
-        if name.partition(".")[0] in {"cryptography", "httpx", "fastapi", "starlette", "bcrypt"}:
+        if name.partition(".")[0] in {"cryptography", "httpx", "fastapi", "starlette", "bcrypt", "idna"}:
             raise ImportError(name)
 
 sys.meta_path.insert(0, Refuse())
