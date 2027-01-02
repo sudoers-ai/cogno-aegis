@@ -70,6 +70,7 @@ _STATE_PURPOSE = "cogno-aegis:oauth-state:"
 _MAX_TOKEN_SECONDS = 366 * 24 * 3600.0
 
 
+# The same answer as `cogno_homeo.vocabulary.figures.finite`.
 def _finite(value: Any) -> Optional[float]:
     """``value`` as a finite float, or ``None`` for whatever is not a number (a bool, NaN, an
     infinity, an int too large for a float)."""
